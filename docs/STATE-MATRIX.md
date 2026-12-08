@@ -44,7 +44,7 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 | `PROC_EXIT_OK` | R | 注 A | 注 B | 注 C | R |
 | `PROC_EXIT_FAIL` | R | 注 A | 注 B | 注 C | R |
 | `START_TIMEOUT` | R | 无进程→`FAILED(START_TIMEOUT)`；有进程→`STOPPING` | R | R | R |
-| `RESTART_DELAY_ELAPSED` | R | `phase→WAIT_DEPS`，`attempt_gen++` | R | R | R |
+| `RESTART_DELAY_ELAPSED` | R | `phase→WAIT_DEPS`（沿用进入 `WAIT_RESTART` 时已分配的 `attempt_gen`） | R | R | R |
 | `PROCS_GONE` | R | R | R | 注 E | R |
 | `STOP_TIMEOUT` | R | R | R | **不落终态**：记 `stop_timed_out=true`；进程仍在→置 `quarantined`；进程已空→等 `PROCS_GONE` | R |
 | `RESET` | R | R | R | 注 F | →`STOPPED(CLEARED)` |
@@ -67,7 +67,7 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 
 1. **`stop_timed_out == true`** → `FAILED(STOP_TIMEOUT)`，清除 `quarantined`；并且**`pending_start` 当场作废**——把它连同来源、时间写进 `pending_start_dropped` 并记一条审计，`keel-ctl` 明确提示"启动请求因停止超时被丢弃，如需运行请重新发起"。**超时优先于一切**：旧实例连清理都失败了，绝不允许在它还没消失时起新实例；但请求也**不许无声消失**，必须留下痕迹。
 2. **`pending_start` 存在** → `STARTING`（进入新的 `WAIT_DEPS` 启动尝试，`attempt_gen++`，`reason` 保留本次停止成因，因为它是历史）。对应引用已经在请求到达时入账，处理 `pending_start` 时不得重复增加。外部启动意图优先于自动重启策略。
-3. **无 `pending_start`，但重启策略判定要重启** → `STARTING(WAIT_RESTART)`（进入退避等待；此时不递增 `attempt_gen`，延时结束重新开始启动准备时才递增）。
+3. **无 `pending_start`，但重启策略判定要重启** → `STARTING(WAIT_RESTART)`（进入退避等待，并在该转换中递增 `attempt_gen`，立即使旧尝试的迟到事件失效；延时结束不再递增）。
 4. **都不成立** → 按本次停止成因落 `STOPPED` 或 `FAILED`。
 
 `pending_start` 与重启策略可以同时满足：前者表示 STOPPING 期间已有新的外部需求，后者表示本轮退出符合自动重启策略。两者同时成立时只启动一轮，优先按 `pending_start` 立即进入启动准备，不再额外安排退避；引用只记一次。不得以断言两者互斥代替上述优先级规则。
@@ -116,7 +116,8 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 | 上述服务停下后再来一次连接 | 重新拉起，且 `stop_override` 已清除 |
 | 停止超时且 `pending_start` 存在 | 落 `FAILED(STOP_TIMEOUT)`，`pending_start_dropped` 有记录、审计可见；对应引用按请求所有权规则保留或由请求来源明确撤销，不得无声丢弃或重复入账 |
 | `STARTING` + 别的服务依赖它 + 用户 `stop` | 状态不转换，启动继续走完（注 G 的反向分支） |
-| `STOPPING` 中收到 `START` | `pending_start` 置位，落 `PROCS_GONE` 后自动进 `STARTING`，中间不出现两个实例 |
+| 自动重启进入 `WAIT_RESTART` 后收到旧尝试的迟到 `START_TIMEOUT` / `READY` / `PROC_EXIT` | 旧事件因 `attempt_gen` 不匹配而被丢弃，不得终止或推进新一轮尝试 |
+| `STOPPING` 中收到 `START` | `pending_start` 置位，落 `PROCS_GONE` 后自动进 `STARTING`，中间不出现两个实例；处理请求时不重复增加引用 |
 | 停止与重启竞争：崩溃重启延时未到时用户 `stop` | 取消重启等待，落 `STOPPED(USER_STOP)`，不产生幽灵重启 |
 | 首次启动就 exec 失败 | `has_exit_status = false`、`last_exit_status` 为空，`last_exec_error` 有 errno |
 | `quarantined` 下 `reset --force` | 状态仍为 `STOPPING (quarantined)`，审计写明"部分生效" |

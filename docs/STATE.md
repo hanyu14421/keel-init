@@ -127,8 +127,13 @@ socket 与 timer 的区别正在这里：**socket 连接到达是外部真实需
 | 到达 `PROCS_GONE` 时的情形 | 落点 |
 |---|---|
 | `stop_timed_out == false` | 按注 E 的正常优先级（`pending_start` > 重启策略 > 终态） |
-| `stop_timed_out == true` | `FAILED(STOP_TIMEOUT)` —— 超时事实已被记下，这里才落终态 |
-| `quarantined == true` 且进程集合重新为空 | `FAILED(STOP_TIMEOUT)`，`quarantined` 随之清除 |
+| `stop_timed_out == true`，且已无任何引用 | `FAILED(STOP_TIMEOUT)` —— 超时事实已被记下，这里才落终态 |
+| `stop_timed_out == true`，但停止期间已受理过启动意图（`refs > 0`） | 先 `FAILED(STOP_TIMEOUT)` 落定、清除 `quarantined`，**同一条 `PROCS_GONE` 处理的尾部**立即转 `STARTING(WAIT_DEPS)`；`reason` 保留 `STOP_TIMEOUT` 作为这一轮的历史成因 |
+| `quarantined == true` 且进程集合重新为空 | 同上：先落 `FAILED(STOP_TIMEOUT)` 并清除 `quarantined`，再按 `refs` 决定停在 `FAILED` 还是转 `STARTING` |
+
+**"超时之后还该不该起"这个问题，答案是"按已受理的需求算，但不是现在"**。隔离期间（`quarantined` 为真）一切启动请求**拒收**，所以能被"保留下来"的意图只可能产生于隔离之前；而它兑现的时刻严格晚于 `PROCS_GONE`，即旧实例已经不存在之后。于是"不许在旧实例还没消失时起新实例"与"用户的启动请求不许无声消失"同时成立。
+
+这两段转换（`STOPPING → FAILED` 与 `FAILED → STARTING`）由**同一条** `PROCS_GONE` 驱动，第二段由**已受理的外部请求**驱动，不是由时间驱动，因此不违反 4.2。
 
 **这样两条规则不再冲突**：`STOP_TIMEOUT` 不是"出口"，它只是"记录 + 决定要不要隔离"；真正把单元送进终态的永远是 `PROCS_GONE`。超时后进程才慢慢消失的情形也因此自然正确——落 `FAILED(STOP_TIMEOUT)`，而不是落成"正常停止"。
 
@@ -137,11 +142,11 @@ socket 与 timer 的区别正在这里：**socket 连接到达是外部真实需
 `quarantined` 的语义：
 
 - **`satisfied = false`**：依赖者立刻按依赖失效处理（硬依赖者 `DEPENDENCY_LOST` 停止）；
-- 该单元的一切启动请求**拒绝**（旧实例没清干净，不能再起第二份）；
+- 该单元的一切启动请求**拒收**（旧实例没清干净，不能再起第二份）；拒收是"请求不受理"，因此**不入账引用**，也不写 `pending_start`；
 - `keel-ctl status` 显示 `STOPPING (quarantined)` 并给出残留 PID 与 cgroup 列表；
 - `--check` 返回码为 `5`（第 11 节）。
 
-停止尝试**不再自动重试**（重试只是把日志刷满）。离开 `quarantined` 只有两条路：残留进程自己消失（走 `PROCS_GONE`，落 `FAILED(STOP_TIMEOUT)`）、或整机重启。`reset --force` **不能**清掉它（见 8.4）。
+停止尝试**不再自动重试**（重试只是把日志刷满）。离开 `quarantined` 只有两条路：残留进程自己消失（走 `PROCS_GONE`，先落 `FAILED(STOP_TIMEOUT)`，若仍有已受理的需求则随即转 `STARTING`）、或整机重启。`reset --force` **不能**清掉它（见 8.4）。
 
 **这条的意义**：状态机可以因为极端故障"走不完"，但它**不许说谎**。
 
@@ -294,7 +299,8 @@ satisfied = f(state, type_config, reason, quarantined, closing)
 | 自身失败 | `EXIT_FAILURE`、`SIGNAL`、`START_TIMEOUT`、`EXEC_FAILED`、`RESTART_EXHAUSTED`、`STOP_TIMEOUT`、`STOP_FAILED` |
 | 用户 | `USER_STOP`、`CLEARED`（仅 `reset` 产生） |
 | 依赖 | `DEPENDENCY_LOST`（依赖失效导致的停，**不许伪装成自身崩溃**，`state` 落 `STOPPED` 而非 `FAILED`） |
-| 管理器 | `MANAGER_SHUTDOWN` |
+| 停止传播 | `PART_OF_STOP`（`part-of` 父级停止带下来的停，**不许伪装成 `USER_STOP`**，见 10.7） |
+| 管理器 | `MANAGER_SHUTDOWN`（管理器级停止，不复用用户手动停止规则，见 10.8） |
 
 **成功退出码集合不得掩盖原始信号**：即使 `success-exit-status` 允许了某个码，`last_exit_status` 仍保留原始值。
 
@@ -321,7 +327,9 @@ satisfied = f(state, type_config, reason, quarantined, closing)
 | `reload_pending` | 有配置变更待生效 | 重载时置位 |
 | `stop_timed_out` | 本轮停止已超时 | 停止超时时置位；新尝试清零 |
 | `stop_override` | 用户显式停止意图 | `stop` 置位；新外部需求清除（10.6） |
-| `pending_start_dropped` | 因超时被丢弃的启动请求 | 停止超时导致丢弃时写 |
+| `stop_pin` | 非用户意志的停止压制（当前只有 `PART_OF_STOP`） | `PART_OF_STOP` 置位；**置位之后**新到达的外部需求清除（10.7） |
+| `pin_seq` / `demand_seq` | 压制序号 / 受理序号，单调递增 | 置 pin 时 `pin_seq = demand_seq`；每受理一次外部需求 `demand_seq++` |
+| `pending_start` | 停止期间已受理、待兑现的启动意图 | `STOPPING` 收到 `START_REQ` 时置位；`PROCS_GONE` 处理完毕清除 |
 | `had_procs` | 本轮是否创建过进程 | 每次尝试起点清零，创建首个进程时置位 |
 | `desired_state` | 意图 | 由公式推出，**不许直接写** |
 | `refs` | 四来源引用 | 只有引用增减接口 |
@@ -376,14 +384,22 @@ quarantined-listen = keep      # 默认 keep：不主动 close，保留内核队
 ### 10.1 公式（`closing` 是约束，不是引用）
 
 ```
-desired_state = (closing || stop_override) ? STOPPED
+desired_state = (closing || stop_override || stop_pin) ? STOPPED
               : (sum(refs) > 0 ? STARTED : STOPPED)
 
 refs = { MANUAL, DEPENDENCY, ACTIVATION, INTERNAL }
 ACTIVATION = (socket_refs ≠ ∅) || timer_ref
 ```
 
-`closing` 与 `stop_override` **都不进 `refs`**，它们是压在求和之上的**约束层**。区别在于：`closing` 是全局的、不可撤销的；`stop_override` 是用户意志，可被新的外部需求清除（10.6）。
+`closing`、`stop_override`、`stop_pin` **都不进 `refs`**，它们是压在求和之上的**约束层**。三者的区别是**谁的意思**：
+
+| 约束 | 代表谁 | 能否撤销 | 谁来解除 |
+|---|---|---|---|
+| `closing` | 全局生命周期（关机） | 不能 | 直到进程结束 |
+| `stop_override` | **用户意志** | 能 | 任何新的外部需求（10.6） |
+| `stop_pin` | **别的单元的停止传播**（`part-of` 父级） | 能 | **置位之后**新到达的外部需求（10.7） |
+
+三者的语义不能混用：`stop_pin` 不许被当成"用户按了停"，`stop_override` 也不许被 `part-of` 传播写脏——否则审计里就分不清"用户要停"和"爹停了"。
 
 `socket_refs` 是**集合**（每个 socket 对象一份），不是一个布尔；`timer_ref` 是布尔。两者都只表示"这个来源有没有需求"，不表示需求数量。
 
@@ -396,7 +412,9 @@ ACTIVATION = (socket_refs ≠ ∅) || timer_ref
 | `MANUAL` | `keel-ctl start` 成功提交 | `keel-ctl stop`、`reset --force` | 否，布尔 |
 | `DEPENDENCY` | 某个依赖者把我纳入其启动集合 | 该依赖者不再需要 | 是，按依赖者计数 |
 | `ACTIVATION` | 见 10.3 | 见 10.3 | socket 按对象计，timer 一个布尔 |
-| `INTERNAL` | 见 10.4 | 见 10.4 | 是，按持有者计数 |
+| `INTERNAL` | 见 10.4 | **只能**经 `INTERNAL_RELEASE` 事件、由持有者自己发出 | 是，按持有者计数 |
+
+**这张表的每一行都只在"请求被受理"之后才执行**：被拒绝的请求连 `+1` 都没有（见 12 节原则 16）。所有 `-1` 必须幂等，重复释放不许把计数减成负数。
 
 **在没有 `closing` 或 `stop_override` 覆盖的情况下，只有四类引用全部归零，引用计数机制才会驱动单元进入 `STOPPED`。**
 
@@ -430,7 +448,7 @@ STOPPED → TIMER_EXPIRED → timer_ref=true → STARTING → RUNNING
 
 **`REJECT` 的激活也要释放**：连接被拒（`overload=reject`、无可用实例、`quarantined`、`closing`）时，那一份引用在"拒绝已经完成"后立刻清掉，不能留着——否则一次被拒的连接就能把一个服务永久按住。
 
-### 10.4 `INTERNAL` 只许两个来源
+### 10.4 `INTERNAL` 只许两个来源，且只能由所有者释放
 
 `part-of` **不产生** `INTERNAL` 引用（它是停止传播，不是启动需求）。管理器关闭**也不产生**它（用 10.1 的 `closing` 约束）。
 
@@ -440,6 +458,15 @@ v1 里 `INTERNAL` 的合法持有者只有两个：
 2. **重启接管的短暂窗口**：旧实例清理完到新实例接管之间，防止引用窗口期归零导致错误停止。
 
 清单外任何 `INTERNAL +1` 都算 bug。
+
+**释放只有一个入口：`INTERNAL_RELEASE(owner)` 事件。** 它的规则很短：
+
+- 只接受持有者自己发出的释放；**没有"替别人释放"的调用路径**，`keel-ctl stop --force` 也不行（10.6）；
+- 减一后按 10.1 重算 `desired_state`，可能因此进入 `STOPPING`（这是它唯一可能引发的状态转换）；
+- 幂等：重复释放只减到 0 为止，不报错、不转为负值，记一条审计；
+- 在终态收到时是纯空操作（不改 `reason`、不刷新时间戳）。
+
+这条和 10.6 的区别必须留住：`stop` 是**意志**（可以压过别人的需求，也可能被拒），`INTERNAL_RELEASE` 是**账务**（只表达"我不再需要它"，从不构成停止授权）。把它俩合成一个"INTERNAL_STOP"是错的，那样会让"谁有权停"变成一团糊。
 
 ### 10.6 显式停止是"授权"，不是"减少一个引用"
 
@@ -476,6 +503,43 @@ HOLD 语义有一个必然的循环依赖，必须先破掉：
 2. **还能被叫醒**：停下之后来一个新连接，`stop_override` 清除、引用重新计入、服务重新启动。
 
 注意它**不适用于**"被 `DEPENDENCY` 按住"的情形——那种 `stop` 本来就该被拒绝，因为停它会连带把别人拖死，那不是"用户意志"与"激活"的冲突，而是"用户意志"与"别人的运行"的冲突，处理方式不同（拒绝 + 提示 `--force`）。
+
+**本节只覆盖 `source = manual`。** 停止的其余三种来源各有各的路径，不许复用这张表，也不许互相改写对方的标记：
+
+| 来源 | 路径 | 是否置 `stop_override` |
+|---|---|---|
+| 依赖失效 | `DEPS_FAILED` → `DEPENDENCY_LOST` 停止（依赖者自己发起） | 否 |
+| `part-of` 父级停止 | `PART_OF_STOP`（10.7），用 `stop_pin` | 否 |
+| 引用归于零 | `INTERNAL_RELEASE` / 激活释放后的求和（10.4），**不是停止授权** | 否 |
+| 管理器关闭 | `MANAGER_SHUTDOWN`（10.8），由 `closing` 压住 | 否 |
+
+换句话说：`stop_override` 是**用户意志的唯一载体**，任何非手动来源都不许写它，否则 `keel-ctl` 就再也说不清"这次停到底是谁的意思"。
+
+### 10.7 `PART_OF_STOP`：停止传播是独立原因，不是优先级里的一档
+
+父服务 P 停下时，凡声明 `part-of: P` 的单元收到 `PART_OF_STOP`。它**既不是**手动停止，**也不是**引用归零，因此不能靠"放引用"实现——`part-of` 本来就不持有引用（原则 14）。
+
+必须先摆到台面上的循环：C 同时有 `MANUAL` 和 `ACTIVATION`，P 停了 → C 收到 `PART_OF_STOP` → C 停下 → 那两份引用还挂着 → `desired_state` 立刻又是 `STARTED` → C 重新起来 → 等于 P 没停成。**只写成"优先级高于 `ACTIVATION`、低于 `DEPENDENCY`"解决不了它**：问题不是谁优先，而是"停下之后谁还叫得动它"。
+
+规则：
+
+1. 收到 `PART_OF_STOP` 置 `stop_pin = PART_OF_STOP`、`pin_seq = demand_seq`；**不置 `stop_override`**，不增不减任何引用；
+2. 有进程 → 进 `STOPPING`（本轮成因 `reason = PART_OF_STOP`）；`exec` 未成功 → 取消启动落 `STOPPED`；
+3. `stop_pin` 期间，账上那些**旧**引用一律不许把单元拉起——这就是"启动抑制"；
+4. 解除条件只有一个：**置位之后**新到达的外部需求，判据 `demand_seq > pin_seq`，命中即清 `stop_pin` 并按求和重算。旧引用（哪怕 `MANUAL` 还在）永远解不开它；
+5. 于是"P 停 C 也停、旧账叫不醒它、用户重新 `start` 就又能跑"三件事同时成立，`part-of` 不会变成永久禁令。
+
+### 10.8 `MANAGER_SHUTDOWN`：管理器级停止，不是"root 按了停"
+
+关机序列对每个单元发的是**管理器级停止**，`reason = MANAGER_SHUTDOWN`。它和 10.6 的手动停止必须有三处不同：
+
+| 维度 | 手动 `stop` | `MANAGER_SHUTDOWN` |
+|---|---|---|
+| 授权来源 | 用户意志，置 `stop_override` | `closing` 已是更强的全局压制，**不再置 `stop_override`** |
+| 引用 | 按 10.6 撤销 `MANUAL` / `ACTIVATION` | **一份也不动**：引用由关闭序列按依赖后序逐个释放 |
+| 能否被挡回 | 会被 `DEPENDENCY` / `INTERNAL` / `refuse-manual-stop` 挡住 | **一律不挡**：关机不接受"还被需要"作为理由，只如实记录谁没停干净 |
+
+`refuse-manual-stop` 只挡手动停止、不挡关机——否则一个配置项就能让机器永远关不掉。`quarantined` 的单元在关机时保持 `STOPPING (quarantined)`，如实记录后继续（4.7）。
 
 ### 10.5 与 dinit 的对应
 
@@ -517,6 +581,9 @@ HOLD 语义有一个必然的循环依赖，必须先破掉：
 13. `ACTIVATION` 是 HOLD 语义，释放点只能是**该轮生命周期结束**；`socket_refs` 按对象计、幂等；被拒的激活立即释放。早放必抖，晚放必永不停。
 14. `part-of` 不产生启动引用；`INTERNAL` 只许两个来源。
 15. 代际分三类，各校验各的；socket 事件只看 `resource_gen`，不看 `attempt_gen`。
-16. 非法事件不得产生状态、引用、生命周期或退出证据副作用；必须留下拒绝审计（记录来源、代际与拒绝原因）。
+16. **"请求是否受理"与"是否发生状态转换"是两件独立的事**。被拒绝的请求：不入账引用、不改 `state`/`phase`/`reason`/时间戳/生命周期/退出证据，只写一条拒绝审计（来源、代际、原因）。被受理的请求照 10.2 增减引用，即使它不产生任何状态转换（幂等）。把这两件事混成一句"零副作用"，必然丢掉该减的那一份引用。
 17. `closing` 之后全系统不可再激活；关机不允许声称"全部干净停止"。
 18. **任何 `FAILED` 必须带可追溯的失败原因与对应证据**。只有发生过真实进程退出时，才要求存在 `last_exit_status`（配 `has_exit_status`）；exec 失败、启动超时等**从未创建进程**的情形，证据是 `last_exec_error` 或超时记录，不是退出码。任何情形都**不许编造退出码**。
+19. 停止有五个来源、五条路径：手动（`stop_override`）、依赖失效（`DEPENDENCY_LOST`）、父级停止（`PART_OF_STOP` + `stop_pin`）、引用归零（`INTERNAL_RELEASE` 及激活释放的求和）、关机（`MANAGER_SHUTDOWN`）。**只有手动来源能写 `stop_override`**；不许把它们压成一条优先级阶梯。
+20. `INTERNAL` 只能由持有者经 `INTERNAL_RELEASE` 释放；`MANAGER_SHUTDOWN` 是管理器级停止，不得复用用户手动停止规则，也不得被 `refuse-manual-stop` 挡住。
+21. 停止期间受理的启动意图**不是垃圾**：它要么在清理完成后兑现，要么明确作废并留下痕迹；**不许无声消失**，也不许在旧实例消失之前兑现。

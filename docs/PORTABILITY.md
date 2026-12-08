@@ -4,17 +4,18 @@
 
 ## 已经在做的验证
 
-- `scripts/build_musl.sh`：`-std=c18` 与 `-std=c2x` 各做一个 `-static` 可执行并运行全部 15 个场景，另编 `compat_test` 验证兼容层；`file` 输出必须是 `statically linked`。
-- CI 里的 `musl` job：在 `alpine:3.20` 容器（真 musl）里跑上面这个脚本。glibc 侧是 `strict` job。
+- **同一份 meson 构建，只换 `CC`**：glibc 侧用 gcc 跑 `scripts/build_strict.sh`，musl 侧在 `alpine:3.20` 容器里跑 `meson setup && meson compile && meson test`。没有独立的 musl 脚本，也没有 `build-musl` 目录。
+- 目标一律 `-static`，`file` 输出必须含 `statically linked`。
 - 两个 libc 都比较过的结论才算数；只在一个 libc 上绿不算可移植。
 
 ## 编码约束（写代码时就守住，不靠事后补丁）
 
 1. **只用 C 标准头 + POSIX/Linux 头**，不引 glibc 私有头（`<error.h>`、`<execinfo.h>`、`<malloc.h>`、`<sys/syscall.h>` 之外的裁剪头）。
 2. **不写 `#ifdef __GLIBC__` 分支**。要区分 libc，用能力探测，不用宏身份。真的做不到就说清代价，再决定。
-3. **`-D_GNU_SOURCE` 由构建统一给**（`signalfd` / `timerfd` / `pidfd` / `prctl` 在 musl 下也要这个宏才可见）。
-4. **不用 glibc 扩展**：`%m`、`strverscmp`、`canonicalize_file_name`、`error()`、`backtrace()`、`program_invocation_short_name`。
-5. **不用宽字符与 locale**：服务名、日志一律按 UTF-8 原样字节处理，`wcwidth` 这类排版能力不引入。
+3. **标准只有一个：C18**（不混 C23，就不需要兼容宏层；`_Static_assert` 直接用）。
+4. **`-D_GNU_SOURCE` 由构建统一给**（`signalfd` / `timerfd` / `pidfd` / `prctl` 在 musl 下也要这个宏才可见）。
+5. **不用 glibc 扩展**：`%m`、`strverscmp`、`canonicalize_file_name`、`error()`、`backtrace()`、`program_invocation_short_name`。
+6. **不用宽字符与 locale**：服务名、日志一律按 UTF-8 原样字节处理，`wcwidth` 这类排版能力不引入。
 
 ## musl 上真会咬人的几处（写实现前先记住）
 

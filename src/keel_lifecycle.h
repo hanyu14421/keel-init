@@ -12,8 +12,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#include "keel/c_compat.h"
-
 typedef enum {
     KEEL_STOPPED = 0,
     KEEL_STARTING,
@@ -153,13 +151,13 @@ typedef struct {
 void keel_unit_init(keel_unit *u);
 
 /* 单谓词：无存活进程 ∧ 组空 ∧ 无在途生命周期动作 ∧ 无延迟任务 */
-KEEL_NODISCARD bool is_settled(const keel_unit *u);
+bool is_settled(const keel_unit *u);
 
 /* 唯一入口。返回副作用标记，不自己执行副作用。 */
 keel_outcome keel_dispatch(keel_unit *u, keel_input in);
 
 /* 供外部查询（status / --check）：3 = FAILED(SETTLED)，5 = FAILED(TERMINATING) */
-KEEL_NODISCARD int keel_check_code(const keel_unit *u);
+int keel_check_code(const keel_unit *u);
 
 const char *keel_state_name(keel_state s);
 const char *keel_sub_name(keel_sub s);
@@ -169,8 +167,8 @@ const char *keel_notify_name(keel_notify n);
 
 /* ABI：不依赖编译器对枚举宽度的默认处理。真出现非 int 宽度就编译失败，
  * 而不是让跨模块接口悄悄错位。 */
-KEEL_STATIC_ASSERT(sizeof(keel_state) == sizeof(int), "keel_state 必须是 int 宽度");
-KEEL_STATIC_ASSERT(sizeof(keel_cause) == sizeof(int), "keel_cause 必须是 int 宽度");
-KEEL_STATIC_ASSERT(sizeof(keel_clear) == sizeof(int), "keel_clear 必须是 int 宽度");
+_Static_assert(sizeof(keel_state) == sizeof(int), "keel_state 必须是 int 宽度");
+_Static_assert(sizeof(keel_cause) == sizeof(int), "keel_cause 必须是 int 宽度");
+_Static_assert(sizeof(keel_clear) == sizeof(int), "keel_clear 必须是 int 宽度");
 
 #endif /* KEEL_LIFECYCLE_H */

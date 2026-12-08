@@ -17,14 +17,14 @@ sh scripts/build_strict.sh     # 零警告门槛：干净重建 + 告警数必�
 sh scripts/check_lines.sh      # 任何源文件 ≤ 700 行
 ```
 
-编译标准分层：核心与测试用 `-std=c2x`（gcc 11 的 C23 档位），公共头与 `include/keel/c_compat.h` 保持 C18 可编译，`tests/header_c18.c` 专门验证这一点。
+构建只有一条路径：**C18 + meson**，目标静态链接。换 libc 就换 `CC`（gcc / musl-gcc / alpine 的 cc），构建定义不改；CI 的 `musl` job 就是这么跑的。
 
 ## 目录
 
 ```
 docs/     设计文档（唯一语义来源；冲突时以 FAILED.md 与 STATE.md 为准）
 src/      keel_lifecycle.h/.c   M1 五态核心
-tests/    lifecycle_test.c      确定性事件驱动测试
+tests/    lifecycle_test.c      确定性事件驱动测试（15 个场景）
 scripts/  check_lines.sh        行数上限检查
 ```
 

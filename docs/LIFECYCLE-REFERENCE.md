@@ -90,7 +90,15 @@ systemd 对 `Type=oneshot` 直接拒绝 `always` / `on-success`（`systemd.servi
    投 `SCAN` 尝试结算，**只有 `RESTART_REQ` 真的开了新轮才消费计划**，否则保留并下一轮再试。
    另一处同源缺口：`all_terminal()` 原来不看 `restart_wanted`，于是旧 attempt 刚结算、
    `run()` 就带着未消费的计划返回，计划同样会丢。这条也一起补上。
-2. **`restart_limit_count = 0` 的三态语义。**
+2. **保留计划不能靠一个过期时间戳。**
+   上一版的修法把"下一次再试"托付给 `restart_at` 保持原值：投 `RESTART_REQ` 被拒后，
+   `restart_at` 已经过期，`next_timeout_ms()` 仍把它当最近截止，算出 `0 ms`，
+   `keel_rt_run()` 于是零等待进入下一轮、立刻再投一次——后代活多久就空转多久，占满一个 CPU 核。
+   现在被拒时把 `restart_at` 推到 `now + KEEL_RT_RESTART_RETRY_MS`（50 ms）并累加
+   `restart_retries`，计划继续保留、复查有明确的下一次时刻；首轮打一条日志，后续只计数，
+   兑现时补一条"此前复查 N 次"。`restart_at` 的含义因此始终是"下一次要复查的时刻"，
+   不再有"过期即 0"的中间态。
+3. **`restart_limit_count = 0` 的三态语义。**
    头文件写着"0 表示不限制"，`keel_rt_init()` 却把 0 当"没设置"换成默认 3 次，头文件与实现矛盾。
    现在用 `restart_limit_set` 分开表达：未设置 → 默认 3；显式设置 + 0 → 不限；显式设置 + 正数 → 该数。
 

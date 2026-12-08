@@ -545,6 +545,10 @@ static void rt23(char *probe)
         CHECK(u->sm.attempt_gen == 2U);
         CHECK(u->sm.st == KEEL_STOPPED);
         CHECK(spent >= 400U); /* 重启没有抢在后代退出之前发生 */
+        /* 而且等待是"睡过去的"不是"空转过去的"：30ms 复查间隔下，400ms 量级
+         * 复查次数必须是个小数（几分钟前那版忙等会给到成千上万次）。 */
+        CHECK(u->restart_retries >= 1U);
+        CHECK(u->restart_retries <= 20U);
     }
     keel_rt_close(&rt);
     (void)unlink(f);

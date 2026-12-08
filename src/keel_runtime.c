@@ -205,6 +205,7 @@ static void maybe_schedule_restart(keel_rt *rt, keel_rt_unit *u, keel_event ev,
             due = now + (uint64_t)(u->restart_delay_ms - since);
     }
     u->restart_at = due;
+    u->restart_retries = 0;
     u->restart_wanted = true;
     u->sm.delayed = true;
     keel_rt_log(rt, "[%s] 计划重启：第 %u 次（预算 %u/%u），%llu ms 后", u->name,
@@ -569,6 +570,7 @@ int keel_rt_stop(keel_rt *rt, const char *name)
          * （src/service.cc:741-752），这里用"清掉计划 + 落 delayed"达到同一效果。 */
         u->restart_wanted = false;
         u->restart_at = 0;
+        u->restart_retries = 0;
         u->sm.delayed = false;
         keel_rt_log(rt, "[%s] 停止请求撤销了计划重启", u->name);
     }

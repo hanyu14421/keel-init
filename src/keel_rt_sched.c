@@ -26,9 +26,19 @@ void fire_restarts(keel_rt *rt, uint64_t now)
         if (dispatch_and_act(rt, u, KEEL_EV_RESTART_REQ, 0)) {
             u->restart_wanted = false;
             u->restart_at = 0;
+            if (u->restart_retries != 0U)
+                keel_rt_log(rt, "[%s] 计划重启兑现（此前复查 %u 次）", u->name,
+                            u->restart_retries);
+            /* 计数留着（观测/断言用）；下一次排计划时在 maybe_schedule_restart 里清零 */
         } else {
-            /* 旧 attempt 还没结算：计划保留。下一轮（<=1s 复查）再试。 */
-            keel_rt_log(rt, "[%s] 重启到期但旧 attempt 未结算：计划保留，等待结算", u->name);
+            /* 旧 attempt 还没结算：计划保留，且**必须把下一次复查排到未来**。
+             * 过期时间戳留在 restart_at 上会让 next_timeout_ms() 返回 0，
+             * 事件循环变成零等待忙等——后代活多久就烧多久的 CPU。 */
+            u->restart_retries++;
+            u->restart_at = keel_rt_now_ms() + KEEL_RT_RESTART_RETRY_MS;
+            if (u->restart_retries == 1U)
+                keel_rt_log(rt, "[%s] 重启到期但旧 attempt 未结算：计划保留，%u ms 后复查",
+                            u->name, KEEL_RT_RESTART_RETRY_MS);
         }
     }
 }

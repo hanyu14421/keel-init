@@ -42,6 +42,10 @@
 #define KEEL_RT_DEFAULT_RESTART_LIMIT_COUNT 3U
 #define KEEL_RT_DEFAULT_RESTART_INTERVAL_MS 10000U
 
+/* 到期但旧 attempt 尚未结算时的复查间隔。必须是"未来的截止"而不是 0：
+ * 否则 next_timeout_ms() 会一直返回 0，事件循环退化成忙等（占满一个核）。 */
+#define KEEL_RT_RESTART_RETRY_MS 50U
+
 /* 自动重启的触发面（不是 systemd 的七种 Restart= 全集，也不是 dinit 的三种模式复印件）：
  *   NONE        不重启（默认）
  *   ON_FAILURE  只在"运行期非故障类退出的补集"上重启：非 0 退出、或非"干净信号"杀死
@@ -120,6 +124,7 @@ typedef struct {
     uint64_t restart_at;        /* 计划重启的时刻；0 = 没有计划 */
     uint64_t last_spawn_at;     /* 上次 spawn 时刻：退避从它起算（dinit 同口径） */
     bool restart_wanted;
+    unsigned restart_retries;   /* 到期但未结算的复查次数（观测用；只计数不刷日志） */
 
     /* 日志去重 */
     keel_state logged_st;

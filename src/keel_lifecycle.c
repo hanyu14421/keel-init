@@ -183,6 +183,7 @@ static void settle_and_decide(keel_unit *u, keel_outcome *out)
         open_round(u);
         u->attempt_gen++;
         u->st = KEEL_STARTING;
+        u->sub = KEEL_TERMINATING; /* 兑现排队请求也是开轮，子阶段同样必须复位 */
         u->phase = KEEL_PHASE_WAIT_DEPS;
         out->start_now = true;
         return;
@@ -219,6 +220,7 @@ static void enter_failed(keel_unit *u, keel_outcome *out, keel_cause cause,
 static void enter_starting(keel_unit *u, keel_phase ph)
 {
     u->st = KEEL_STARTING;
+    u->sub = KEEL_TERMINATING; /* 子阶段只属于 FAILED，开轮必须复位 */
     u->phase = ph;
     u->proc_exists = false;
     u->action_inflight = false;
@@ -306,6 +308,7 @@ static void do_starting(keel_unit *u, keel_input in, keel_outcome *out)
         break;
     case KEEL_EV_READY:
         u->st = KEEL_RUNNING;
+        u->action_inflight = false; /* 等就绪结束：在途动作 = 发信号未收尸 / 等组排空 */
         u->phase = KEEL_PHASE_NONE;
         u->satisfied = true;
         u->ever_satisfied = true;
@@ -483,6 +486,7 @@ static void do_failed(keel_unit *u, keel_input in, keel_outcome *out)
             open_round(u);
             u->attempt_gen++;
             u->st = KEEL_STARTING;
+            u->sub = KEEL_TERMINATING; /* 同上：开轮复位子阶段 */
             u->phase = KEEL_PHASE_WAIT_DEPS;
             out->start_now = true;
             out->changed = true;
@@ -527,6 +531,7 @@ static void do_failed(keel_unit *u, keel_input in, keel_outcome *out)
         u->clear = KEEL_CLEAR_OK;
         u->phase = KEEL_PHASE_NONE;
         u->notified_gen = 0;
+        u->refs = 0; /* 清账：reset 之后不许留下"有人要它跑"的引用 */
         out->changed = true;
         /* reset 之后在同一提交内兑现排队请求，仍走门槛 */
         if (u->pending_start) {

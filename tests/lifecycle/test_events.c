@@ -50,9 +50,10 @@ void t_pending_start_gate(void)
     CHECK(u.pending_start);
 
     o = step(&u, ev(KEEL_EV_PROCS_GONE));
-    CHECK(u.sub == KEEL_SETTLED);
-    CHECK(o.start_now);              /* 门槛过了才兑现 */
+    CHECK(o.decided_now);            /* 门槛过了：本轮 SETTLED 且完成决算 */
+    CHECK(o.start_now);              /* 同一提交内直接兑现 */
     CHECK(u.st == KEEL_STARTING);
+    CHECK(u.sub == KEEL_TERMINATING);/* 兑现瞬间已经是新一轮，子阶段必须复位 */
     CHECK(u.attempt_gen == gen_before + 1);
     CHECK(!u.pending_start);
 }

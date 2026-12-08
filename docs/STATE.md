@@ -158,13 +158,13 @@ socket 与 timer 的区别正在这里：**socket 连接到达是外部真实需
 
 | 代际 | 何时递增 | 校验哪些事件 |
 |---|---|---|
-| `attempt_gen` | **每次实际启动尝试开始时递增**：首次合法启动进入 `STARTING(WAIT_DEPS)` 时递增；自动重启处于 `WAIT_RESTART` 期间不递增，重启延时结束、重新进入启动准备流程时递增。依赖检查阶段即使尚未创建进程，也属于本次尝试 | 进程退出、就绪通知、启动超时、停止超时——属于该轮尝试的一切 |
+| `attempt_gen` | **每个启动尝试 epoch 分配时递增**：首次合法启动进入 `STARTING(WAIT_DEPS)` 时递增；旧尝试完成清理、决定自动重启并进入 `STARTING(WAIT_RESTART)` 时递增，为下一轮预留新代际。`WAIT_RESTART` 到期只推进阶段，不再递增。这样旧尝试的迟到退出/超时/就绪事件在退避期间也会因代际不符而被丢弃 | 进程退出、就绪通知、启动超时、停止超时——属于对应 epoch 的事件 |
 | `resource_gen` | 每次资源对象**重新 bind / 重新 arm** | 连接到达、定时到期、bind 结果——属于资源对象自身的一切 |
 | `config_gen` | 每次配置重载 | 配置回调、重载过程中产生的延迟动作 |
 
 **关键点：socket 在服务 `FAILED` 后仍保持监听，它属于单元级资源，生命周期跨越服务实例。** 连接事件只校验 `resource_gen`，**不校验 `attempt_gen`**。否则服务失败一次、尝试代际加一，之后所有新连接都被当旧事件丢掉。
 
-**`attempt_gen` 的语义是"一次具体启动尝试"，不是"进程实例"，也不是从启动到终态的整个生命周期。** 首次合法启动进入 `STARTING(WAIT_DEPS)` 时递增；若进入 `WAIT_RESTART`，该阶段只是退避等待，不代表新尝试已经开始，**只有 `RESTART_DELAY_ELAPSED` 使流程重新进入启动准备阶段时才递增**。在 `WAIT_DEPS` 阶段被 `DEPS_FAILED` 取消的启动，从未创建过进程，但它的 `attempt_gen` 照样递增过；该尝试已经作废，任何属于它的迟到事件都必须被丢弃。
+**`attempt_gen` 是启动尝试 epoch，不是进程实例代际，也不是从首次启动到最终终态的整个生命周期代际。** 首次合法启动进入 `STARTING(WAIT_DEPS)` 时分配新 epoch 并递增；旧尝试清理完成、决定自动重启时，在进入 `STARTING(WAIT_RESTART)` 的同一转换中分配下一 epoch 并递增，以立即使旧尝试的迟到事件失效；`RESTART_DELAY_ELAPSED` 只结束退避，不再递增。这样 `WAIT_RESTART` 虽未开始创建进程，已经持有下一次尝试的 epoch。若 `WAIT_DEPS` 阶段被 `DEPS_FAILED` 取消，该 epoch 也已分配，属于它的迟到事件必须被丢弃。
 
 **`PROCS_GONE` 也必须带代际，并且必须过一道 `had_procs` 门禁**。这条容易漏，漏了就出两种反方向的错：
 
@@ -310,7 +310,7 @@ satisfied = f(state, type_config, reason, quarantined, closing)
 | `satisfied` | 当前可用性，派生只读 | 无人可写，转换后重算 |
 | `milestone_reached` | 历史达成事实 | 转换置位；仅配置重载清零 |
 | `quarantined` | 清理卡死标签，只读 | 只有 `transition.c` |
-| `attempt_gen` | 具体启动尝试代数 | 首次启动进入 `WAIT_DEPS`、或重启退避结束重新开始时递增 |
+| `attempt_gen` | 启动尝试 epoch | 首次启动进入 `WAIT_DEPS`、或旧尝试清理完成并决定进入 `WAIT_RESTART` 时递增；退避到期不递增 |
 | `resource_gen` | 资源代数 | 资源重开/重整时递增 |
 | `config_gen` | 配置代数 | 重载递增 |
 | `last_exit_status` | 原始退出证据 | 仅真实进程结束时写（4.8） |

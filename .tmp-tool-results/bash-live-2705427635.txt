@@ -1,0 +1,7 @@
+ok src/keel_lifecycle.c 562
+ok src/keel_lifecycle.h 174
+ok tests/compat_test.c 18
+ok tests/lifecycle_test.c 399
+ok scripts/build_strict.sh 34
+ok scripts/check_lines.sh 16
+ok meson.build 46

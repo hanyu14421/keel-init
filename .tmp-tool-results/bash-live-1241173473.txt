@@ -1,0 +1,31 @@
+exit=0
+---
+2026-12-08T09:43:34.552 keel[info] 已启动 pid=12185（第 1 次尝试，装配耗时 4ms）
+2026-12-08T09:43:34.554 keel[info] 主进程 pid=12185 已退出（EXIT_FAILURE），但进程组 12185 仍有成员：停在 STOPPING 等清空，1000ms 后 SIGKILL
+2026-12-08T09:43:35.555 keel[error] 停止宽限期到，发 SIGKILL（整组 12185）
+2026-12-08T09:43:35.755 keel[info] 进程组 12185 已清空（EXIT_FAILURE）
+2026-12-08T09:43:35.755 keel[info] 200ms 后重启（10s 窗口内第 1 次）
+2026-12-08T09:43:35.958 keel[info] 已启动 pid=12189（第 2 次尝试，装配耗时 2ms）
+2026-12-08T09:43:35.961 keel[info] 主进程 pid=12189 已退出（EXIT_FAILURE），但进程组 12189 仍有成员：停在 STOPPING 等清空，1000ms 后 SIGKILL
+2026-12-08T09:43:36.962 keel[error] 停止宽限期到，发 SIGKILL（整组 12189）
+2026-12-08T09:43:37.163 keel[info] 进程组 12189 已清空（EXIT_FAILURE）
+2026-12-08T09:43:37.163 keel[info] 200ms 后重启（10s 窗口内第 2 次）
+2026-12-08T09:43:37.367 keel[info] 已启动 pid=12194（第 3 次尝试，装配耗时 5ms）
+2026-12-08T09:43:37.370 keel[info] 主进程 pid=12194 已退出（EXIT_FAILURE），但进程组 12194 仍有成员：停在 STOPPING 等清空，1000ms 后 SIGKILL
+2026-12-08T09:43:38.371 keel[error] 停止宽限期到，发 SIGKILL（整组 12194）
+2026-12-08T09:43:38.572 keel[info] 进程组 12194 已清空（EXIT_FAILURE）
+2026-12-08T09:43:38.572 keel[info] 200ms 后重启（10s 窗口内第 3 次）
+2026-12-08T09:43:38.774 keel[info] 已启动 pid=12199（第 4 次尝试，装配耗时 2ms）
+2026-12-08T09:43:38.777 keel[info] 主进程 pid=12199 已退出（EXIT_FAILURE），但进程组 12199 仍有成员：停在 STOPPING 等清空，1000ms 后 SIGKILL
+2026-12-08T09:43:39.778 keel[error] 停止宽限期到，发 SIGKILL（整组 12199）
+2026-12-08T09:43:39.979 keel[info] 进程组 12199 已清空（EXIT_FAILURE）
+2026-12-08T09:43:39.979 keel[info] 200ms 后重启（10s 窗口内第 4 次）
+2026-12-08T09:43:40.181 keel[info] 已启动 pid=12204（第 5 次尝试，装配耗时 2ms）
+2026-12-08T09:43:40.185 keel[info] 主进程 pid=12204 已退出（EXIT_FAILURE），但进程组 12204 仍有成员：停在 STOPPING 等清空，1000ms 后 SIGKILL
+2026-12-08T09:43:41.186 keel[error] 停止宽限期到，发 SIGKILL（整组 12204）
+2026-12-08T09:43:41.387 keel[info] 进程组 12204 已清空（SHUTDOWN）
+2026-12-08T09:43:41.387 keel[info] 落 STOPPED(SHUTDOWN)
+--- missing dir:
+keel-init: 打不开单元目录 /tmp/nonexistent: No such file or directory
+exit=1
+--- 溢出:

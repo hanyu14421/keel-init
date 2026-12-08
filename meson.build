@@ -1,12 +1,13 @@
 project('keel-init', 'c',
-  default_options : ['c_std=c18', 'warning_level=3', 'werror=true'],
+  # 全项目一个标准，由 -Dc_std 统一给；默认 c2x 只是给"直接 meson setup"兜底。
+  default_options : ['warning_level=3', 'werror=true', 'c_std=c2x'],
   meson_version : '>= 0.60')
 
-# 统一构建：一套源码、一个标准（C18）、一条构建路径。
-# libc 不在这里分叉——换 CC（gcc / musl-gcc / alpine 的 cc）就换 libc，
-# 构建脚本与目标定义不动。
-c_strict = [
-  '-D_GNU_SOURCE',   # signalfd/timerfd/pidfd/prctl 在 musl 下也要这个宏
+message('C standard: ' + get_option('c_std'))
+
+# 零警告门槛：这套旗标里任何一条告警，配合 werror 直接编译失败。
+add_project_arguments(
+  '-D_GNU_SOURCE',
   '-Wpedantic',
   '-Wshadow',
   '-Wstrict-prototypes',
@@ -20,20 +21,26 @@ c_strict = [
   '-Wnull-dereference',
   '-Wconversion',
   '-Wsign-conversion',
-]
+  language : 'c')
 
-inc = include_directories('src')
+if get_option('static_link')
+  add_project_link_arguments('-static', language : 'c')
+endif
+
+inc = [include_directories('src'), include_directories('include')]
 
 core = static_library('keel_lifecycle',
   'src/keel_lifecycle.c',
-  include_directories : inc,
-  c_args : c_strict)
+  include_directories : inc)
 
 lifecycle_test = executable('lifecycle_test',
   'tests/lifecycle_test.c',
   include_directories : inc,
-  c_args : c_strict,
-  link_with : core,
-  link_args : ['-static'])   # 静态优先：容器里的 PID 1 不依赖宿主 libc
+  link_with : core)
+
+compat_test = executable('compat_test',
+  'tests/compat_test.c',
+  include_directories : inc)
 
 test('lifecycle', lifecycle_test)
+test('compat', compat_test)

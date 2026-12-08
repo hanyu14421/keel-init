@@ -1,3 +1,2 @@
 build/
-build-musl/
-.tmp-tool-results/
+build-*/

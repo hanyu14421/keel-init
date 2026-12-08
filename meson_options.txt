@@ -1,0 +1,2 @@
+option('static_link', type : 'boolean', value : false,
+       description : '整套构建静态链接（musl/容器镜像用）')

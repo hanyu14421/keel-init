@@ -1,33 +1,231 @@
 name: ci
-on: [push, pull_request]
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   strict:
-    runs-on: ubuntu-latest
+    name: Strict / ${{ matrix.compiler }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - compiler: gcc-13
+            arch: x86_64
+            runner: ubuntu-24.04
+          - compiler: clang-18
+            arch: x86_64
+            runner: ubuntu-24.04
+          - compiler: gcc-13
+            arch: aarch64
+            runner: ubuntu-24.04-arm
+          - compiler: clang-18
+            arch: aarch64
+            runner: ubuntu-24.04-arm
+
     steps:
       - uses: actions/checkout@v4
-      - name: toolchain
+
+      - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build
-          python3 -m pip install --user 'meson>=1.2'
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: versions
+          sudo apt-get install -y gcc-13 clang-18 meson ninja-build
+
+      - name: Record toolchain
+        env:
+          CC: ${{ matrix.compiler }}
         run: |
-          cc --version | head -1
+          uname -a
+          "$CC" --version | head -1
           meson --version
           ninja --version
-      - name: line limit
+
+      - name: Source line limit
         run: sh scripts/check_lines.sh
-      - name: zero-warning build + tests
+
+      - name: Zero-warning build and complete test suite
+        env:
+          CC: ${{ matrix.compiler }}
         run: sh scripts/build_strict.sh
 
+      - name: Upload build evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strict-${{ matrix.compiler }}-${{ matrix.arch }}
+          path: |
+            build/strict.log
+            build/meson-logs/
+          if-no-files-found: warn
+
   musl:
-    runs-on: ubuntu-latest
+    name: Alpine musl static / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+
     steps:
       - uses: actions/checkout@v4
-      - name: musl (alpine) 同一套构建 + 静态
+
+      - name: Run real-musl static build and tests
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
-          docker run --rm -v "$PWD:/w" -w /w alpine:3.20 sh -c '
-            apk add --no-cache build-base python3 py3-pip >/dev/null &&
-            python3 -m pip install --break-system-packages --quiet meson ninja &&
-            STATIC=1 sh scripts/build_strict.sh'
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          docker run --rm             --platform "linux/${{ matrix.arch == 'x86_64' && 'amd64' || 'arm64' }}"             -v "$PWD:/work" -w /work             alpine:3.20 sh -euc '
+              apk add --no-cache build-base file
+              sh scripts/build_musl.sh
+              file build-musl/lifecycle_test_c18 | grep -q "statically linked"
+              file build-musl/lifecycle_test_c2x | grep -q "statically linked"
+            '
+
+      - name: Upload musl evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: musl-${{ matrix.arch }}
+          path: build-musl/
+          if-no-files-found: warn
+
+  sanitizer:
+    name: Sanitizer / ${{ matrix.sanitizer }} / ${{ matrix.compiler }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { sanitizer: address, compiler: gcc-13, arch: x86_64, runner: ubuntu-24.04 }
+          - { sanitizer: undefined, compiler: gcc-13, arch: x86_64, runner: ubuntu-24.04 }
+          - { sanitizer: leak, compiler: gcc-13, arch: x86_64, runner: ubuntu-24.04 }
+          - { sanitizer: thread, compiler: gcc-13, arch: x86_64, runner: ubuntu-24.04 }
+          - { sanitizer: address, compiler: gcc-13, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { sanitizer: undefined, compiler: gcc-13, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { sanitizer: leak, compiler: gcc-13, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { sanitizer: thread, compiler: gcc-13, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { sanitizer: address, compiler: clang-18, arch: x86_64, runner: ubuntu-24.04 }
+          - { sanitizer: undefined, compiler: clang-18, arch: x86_64, runner: ubuntu-24.04 }
+          - { sanitizer: address, compiler: clang-18, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { sanitizer: undefined, compiler: clang-18, arch: aarch64, runner: ubuntu-24.04-arm }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install sanitizer toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-13 clang-18 libclang-rt-18-dev meson ninja-build
+
+      - name: Configure, compile, and test
+        env:
+          CC: ${{ matrix.compiler }}
+          SANITIZER: ${{ matrix.sanitizer }}
+          ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          LSAN_OPTIONS: exitcode=23
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          "$CC" --version | head -1
+          meson setup build "-Db_sanitize=$SANITIZER"
+          meson compile -C build
+          meson test -C build --print-errorlogs
+
+      - name: Upload sanitizer evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanitizer-${{ matrix.sanitizer }}-${{ matrix.compiler }}-${{ matrix.arch }}
+          path: build/meson-logs/
+          if-no-files-found: warn
+
+  gcc-analyzer:
+    name: GCC static analyzer / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-13 meson ninja-build
+
+      - name: Build with GCC -fanalyzer
+        env:
+          CC: gcc-13
+          CFLAGS: -fanalyzer
+        run: |
+          sh scripts/check_lines.sh
+          sh scripts/build_strict.sh
+
+      - name: Upload analyzer evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gcc-analyzer-${{ matrix.arch }}
+          path: build/strict.log
+          if-no-files-found: warn
+
+  clang-analyzer:
+    name: Clang Static Analyzer and clang-tidy / ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 clang-tools-18 meson ninja-build
+
+      - name: Clang Static Analyzer
+        env:
+          CC: clang-18
+        run: |
+          scan-build-18 --status-bugs sh scripts/build_strict.sh
+
+      - name: clang-tidy
+        run: |
+          clang-tidy-18             -p build             -checks=clang-analyzer-*             -warnings-as-errors='*'             src/keel_lifecycle.c tests/lifecycle_test.c
+
+      - name: Upload analyzer evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clang-analyzer-${{ matrix.arch }}
+          path: build/meson-logs/
+          if-no-files-found: warn
+
+# MemorySanitizer is deliberately deferred to its own fully controlled,
+# instrumented environment; it is the final sanitizer to add.

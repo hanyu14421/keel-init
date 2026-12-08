@@ -13,20 +13,31 @@
 
 ---
 
-## 1. 主状态：五个，不再增加
+## 1. 主状态：四个存储态 + 一个派生视图，不再增加
+
+dinit 只有四个当前态（`service_state_t`）：`STOPPED`、`STARTING`、`STARTED`、`STOPPING`，失败信息放在 `stop_reason`（`stopped_reason_t`）里，**不是一个状态**。我们照它办，只把"失败"提升成对外可见的第五个名字：
 
 ```
-STOPPED   STARTING   RUNNING   STOPPING   FAILED
+存储态（transition.c 只写这四个）:  STOPPED   STARTING   RUNNING   STOPPING
+派生视图（由 STOPPED + reason 算出）:  FAILED
 ```
 
-这五个是**互斥的主状态**，同一时刻只能有一个。它们描述**单元自身生命周期推进到哪一步**，不描述别的事情。
+```
+FAILED  ≜  state == STOPPED  ∧  reason ∈ FAILURE_SET        # 单值函数，无独立字段
+FAILURE_SET = { EXIT_FAILURE, SIGNAL, START_TIMEOUT, EXEC_FAILED,
+                RESTART_EXHAUSTED, STOP_TIMEOUT, STOP_FAILED }
+```
+
+这样做的好处很实在：**失败态不需要自己的一套生命周期规则**——它继承 `STOPPED` 的全部规则（无进程、无在途动作、只能被外部请求离开、时间戳只写一次、`reason` 不被覆盖），我们只额外定义"哪些 `reason` 算失败"。反过来，如果把 `FAILED` 做成真正的第五个存储态，`STOPPED` 与 `FAILED` 的每条规则都要写两遍，两遍就会有一天不一致。
+
+对外（`keel-ctl status`、`--check`、依赖者视角）**看到五个名字**；对内只有四个。这条要写死在实现里：`state` 字段的枚举**不含 `FAILED`**，`FAILED` 只出现在渲染层与判定函数里，任何 `state = FAILED` 的赋值都是编译不过的 bug。
 
 任何"看起来像状态"的东西都必须落在下面几类之一，**不许扩主状态**：
 
 | 想表达的东西 | 落到哪里 |
 |---|---|
 | 走到了哪一步 | 子阶段（第 3 节，仅审计，不参与决策） |
-| 为什么停下来 | `reason`（第 6 节，历史维度） |
+| 为什么停下来 | `reason`（第 6 节，历史维度；也是 `FAILED` 视图的唯一输入） |
 | 依赖者此刻能不能用它 | `satisfied`（第 5.2 节，当前派生） |
 | 依赖者历史上是否曾经达成 | `milestone_reached`（第 5.3 节，历史事实） |
 | 清理不下去、杀不掉 | `quarantined`（第 4.4 节，只读标签，不是状态） |
@@ -44,9 +55,17 @@ STOPPED   STARTING   RUNNING   STOPPING   FAILED
 | `STARTING` | 正在从静止走向可服务 | 有合法启动意图，已进入启动流程（等依赖 / 等控制台 / 重启延时 / 执行 exec / 等就绪通知 任一阶段） |
 | `RUNNING` | 已可服务 | 启动流程已完成且未被中断。**"进程还活着"不等于 `RUNNING`**：就绪型服务以就绪信号为准；`accept=yes` 父服务本身永远不报 `RUNNING`（监听者身份属于 socket 对象） |
 | `STOPPING` | 正在从运行走向静止 | 已下停止意图，正在发信号 / 杀进程组 / 等 cgroup 排空 任一阶段 |
-| `FAILED` | 启动失败或运行中败退，且不再自动重试 | 曾进入启动流程但未能完成，或运行中异常退出且重启策略已判耗尽；重启循环已终止，无待处理定时器 |
+| `FAILED`（派生视图，非存储态） | 启动失败或运行中败退，且不再自动重试 | `state == STOPPED` **且** `reason ∈ FAILURE_SET`。判定完全由这两个已有字段算出，**没有第三处输入**；`FAILED` 与 `STOPPED` 的区别只有"为什么停"，没有"停得干不干净"的区别 |
 
-`STOPPED` 与 `FAILED` 是**终态**，语义见第 4 节。
+`STOPPED` 与 `FAILED` 是**终态**，语义见第 4 节。**`FAILED` 是视图，所以"两个终态"实际上是"一个终态 + 一个失败标签"**——这让下面第 4 节的规则只写一套。
+
+`reason` 到这个视图的映射（这是唯一一处映射表，别在别处再写一遍）：
+
+| `reason` | 视图 | 说明 |
+|---|---|---|
+| `EXIT_SUCCESS`、`USER_STOP`、`CLEARED`、`MANAGER_SHUTDOWN`、`PART_OF_STOP` | `STOPPED` | 正常结束或受人指使结束 |
+| `DEPENDENCY_LOST` | `STOPPED` | **有意偏离 dinit**：dinit 的 `DEPFAILED` 算失败并触发 `ON_FAILURE` 重启；我们不算失败视图——被别人拖停不是自己坏了。要不要重启由依赖者重新需要来决定，不由"失败"决定 |
+| `EXIT_FAILURE`、`SIGNAL`、`START_TIMEOUT`、`EXEC_FAILED`、`RESTART_EXHAUSTED`、`STOP_TIMEOUT`、`STOP_FAILED` | `FAILED` | 自身失败；`FAILURE_SET` 就是这一行 |
 
 **关于 `STOPPED` 的边界**：`STOPPED` 的判定只看**进程维度**。socket 仍 `LISTENING`、timer 仍 `ARMED` 完全允许——它们属于资源对象，不属于单元生命周期（第 9 节）。资源对象还在工作绝不阻止单元进入 `STOPPED`。
 
@@ -69,16 +88,18 @@ STOPPING 侧  SIGTERM_SENT   SIGKILL_SENT   WAIT_PROCS_GONE
 
 ## 4. 终态语义
 
-终态只有两个：`STOPPED`、`FAILED`。`RUNNING` 是**稳定态**但不是终态——它随时可被事件打断。
+存储意义上终态只有一个：`STOPPED`；`FAILED` 是它的失败视图（第 1 节）。`RUNNING` 是**稳定态**但不是终态——它随时可被事件打断。
+
+正因为 `FAILED` 是视图，本节所有规则**只针对"落 `STOPPED`"写一遍**，`FAILED` 自动继承，不再重复。
 
 ### 4.1 进入终态的条件（"干净"前提，不可放宽）
 
-落终态必须同时满足：无存活进程、cgroup 已空（若启用）、无正在执行的生命周期动作、无待处理的内部延迟任务。
+落 `STOPPED` 必须同时满足：无存活进程、cgroup 已空（若启用）、无正在执行的生命周期动作、无待处理的内部延迟任务。
 
-**推论一：不许 `RUNNING → FAILED` 直跳。** 运行中异常退出，一律先过 `STOPPING` 清干净，再落 `FAILED`。唯一例外：
+**推论一：不许 `RUNNING → STOPPED` 直跳。** 运行中异常退出，一律先过 `STOPPING` 清干净，再落 `STOPPED`（视图自然是 `FAILED`）。唯一例外：
 
 ```
-STARTING → FAILED   仅限 exec 从未成功（根本没有进程可清）
+STARTING → STOPPED   仅限 exec 从未成功（根本没有进程可清），且视图为 FAILED
 ```
 
 **推论二：没有任何路径可以靠"超时"伪造终态。** 超时只意味着"停止等待"，不意味着"清理完成"。死掉的进程不会因为等够了时间就变成不存在——见 4.4。
@@ -97,6 +118,8 @@ STARTING → FAILED   仅限 exec 从未成功（根本没有进程可清）
 **`reset` 的正确定位**：唯一**不伴随启动**的失败状态显式清除操作。它把 `reason` 置为 `CLEARED`、清重启计数与退避状态；**不清** `milestone_reached`，**不清** `last_exit_status`。
 
 `reset` 是**唯一被允许覆盖 `reason` 的动作**（4.5 的"终态不覆盖 `reason`"有一处显式例外，就是它）：因为这是用户主动发起的"我不再看这次失败了"，且必然写审计。除它之外没有任何路径能改写终态 `reason`。
+
+**顺带一个派生模型才有的好处**：`reset` 在存储层面什么都没动（还是 `STOPPED`），它只改了 `reason`，视图于是从 `FAILED` 翻成 `STOPPED`。不需要发明一个 "`FAILED → STOPPED` 转换"，也不需要为它补一条矩阵格。**如果 `FAILED` 是存储态，这里就必须造一次假的"状态转换"，而假转换迟早会和"终态只由外部请求离开"打架。**
 
 **新的合法启动请求**可以直接开始新一轮生命周期，无需先 `reset`；但**不擦除上一轮失败证据**。于是"能重新拉起"与"reset 是唯一入口"不冲突：前者恢复运行，后者恢复遗忘。
 
@@ -127,15 +150,15 @@ socket 与 timer 的区别正在这里：**socket 连接到达是外部真实需
 | 到达 `PROCS_GONE` 时的情形 | 落点 |
 |---|---|
 | `stop_timed_out == false` | 按注 E 的正常优先级（`pending_start` > 重启策略 > 终态） |
-| `stop_timed_out == true`，且已无任何引用 | `FAILED(STOP_TIMEOUT)` —— 超时事实已被记下，这里才落终态 |
-| `stop_timed_out == true`，但停止期间已受理过启动意图（`refs > 0`） | 先 `FAILED(STOP_TIMEOUT)` 落定、清除 `quarantined`，**同一条 `PROCS_GONE` 处理的尾部**立即转 `STARTING(WAIT_DEPS)`；`reason` 保留 `STOP_TIMEOUT` 作为这一轮的历史成因 |
-| `quarantined == true` 且进程集合重新为空 | 同上：先落 `FAILED(STOP_TIMEOUT)` 并清除 `quarantined`，再按 `refs` 决定停在 `FAILED` 还是转 `STARTING` |
+| `stop_timed_out == true`，且已无任何引用 | `STOPPED(STOP_TIMEOUT)`（视图 `FAILED`）—— 超时事实已被记下，这里才落终态 |
+| `stop_timed_out == true`，但停止期间已受理过启动意图（`refs > 0`） | 先 `STOPPED(STOP_TIMEOUT)` 落定（视图 `FAILED`）、清除 `quarantined`，**同一条 `PROCS_GONE` 处理的尾部**立即转 `STARTING(WAIT_DEPS)`；`reason` 保留 `STOP_TIMEOUT` 作为这一轮的历史成因 |
+| `quarantined == true` 且进程集合重新为空 | 同上：先落 `STOPPED(STOP_TIMEOUT)`（视图 `FAILED`）并清除 `quarantined`，再按 `refs` 决定停住还是转 `STARTING` |
 
 **"超时之后还该不该起"这个问题，答案是"按已受理的需求算，但不是现在"**。隔离期间（`quarantined` 为真）一切启动请求**拒收**，所以能被"保留下来"的意图只可能产生于隔离之前；而它兑现的时刻严格晚于 `PROCS_GONE`，即旧实例已经不存在之后。于是"不许在旧实例还没消失时起新实例"与"用户的启动请求不许无声消失"同时成立。
 
-这两段转换（`STOPPING → FAILED` 与 `FAILED → STARTING`）由**同一条** `PROCS_GONE` 驱动，第二段由**已受理的外部请求**驱动，不是由时间驱动，因此不违反 4.2。
+这两段（`STOPPING → STOPPED`（视图 `FAILED`）与 `STOPPED → STARTING`）由**同一条** `PROCS_GONE` 驱动，第二段由**已受理的外部请求**驱动，不是由时间驱动，因此不违反 4.2。
 
-**这样两条规则不再冲突**：`STOP_TIMEOUT` 不是"出口"，它只是"记录 + 决定要不要隔离"；真正把单元送进终态的永远是 `PROCS_GONE`。超时后进程才慢慢消失的情形也因此自然正确——落 `FAILED(STOP_TIMEOUT)`，而不是落成"正常停止"。
+**这样两条规则不再冲突**：`STOP_TIMEOUT` 不是"出口"，它只是"记录 + 决定要不要隔离"；真正把单元送进终态的永远是 `PROCS_GONE`。超时后进程才慢慢消失的情形也因此自然正确——落 `STOPPED(STOP_TIMEOUT)`（视图 `FAILED`），而不是落成"正常停止"。
 
 `quarantined` 是**只读标签，不是第六个状态**，挂在 `STOPPING` 上，表示"管理器已经没有手段让它干净结束"。
 
@@ -146,7 +169,7 @@ socket 与 timer 的区别正在这里：**socket 连接到达是外部真实需
 - `keel-ctl status` 显示 `STOPPING (quarantined)` 并给出残留 PID 与 cgroup 列表；
 - `--check` 返回码为 `5`（第 11 节）。
 
-停止尝试**不再自动重试**（重试只是把日志刷满）。离开 `quarantined` 只有两条路：残留进程自己消失（走 `PROCS_GONE`，先落 `FAILED(STOP_TIMEOUT)`，若仍有已受理的需求则随即转 `STARTING`）、或整机重启。`reset --force` **不能**清掉它（见 8.4）。
+停止尝试**不再自动重试**（重试只是把日志刷满）。离开 `quarantined` 只有两条路：残留进程自己消失（走 `PROCS_GONE`，先落 `STOPPED(STOP_TIMEOUT)`（视图 `FAILED`），若仍有已受理的需求则随即转 `STARTING`）、或整机重启。`reset --force` **不能**清掉它（见 8.4）。
 
 **这条的意义**：状态机可以因为极端故障"走不完"，但它**不许说谎**。
 
@@ -155,7 +178,7 @@ socket 与 timer 的区别正在这里：**socket 连接到达是外部真实需
 - `last_transition_time` 在**主状态实际变化时写一次**。"进入终态"本身是一次状态变化，当然会写——这里不矛盾。
 - 进入终态**之后**，收到同向或无关事件：不刷新时间戳、不改 `reason`、不重复写审计、不改 `last_exit_status`（纯空操作）。
 
-否则 `FAILED(EXIT_FAILURE)` 之后来一条 `USER_STOP`，真实失败原因当场被洗掉。
+否则 `STOPPED(EXIT_FAILURE)`（视图 `FAILED`）之后来一条 `USER_STOP`，真实失败原因当场被洗掉。
 
 ### 4.6 三类代际，各校验各的
 
@@ -298,7 +321,7 @@ satisfied = f(state, type_config, reason, quarantined, closing)
 | 成功 | `EXIT_SUCCESS` |
 | 自身失败 | `EXIT_FAILURE`、`SIGNAL`、`START_TIMEOUT`、`EXEC_FAILED`、`RESTART_EXHAUSTED`、`STOP_TIMEOUT`、`STOP_FAILED` |
 | 用户 | `USER_STOP`、`CLEARED`（仅 `reset` 产生） |
-| 依赖 | `DEPENDENCY_LOST`（依赖失效导致的停，**不许伪装成自身崩溃**，`state` 落 `STOPPED` 而非 `FAILED`） |
+| 依赖 | `DEPENDENCY_LOST`（依赖失效导致的停，**不许伪装成自身崩溃**，`reason` 不属 `FAILURE_SET`，视图仍是 `STOPPED`） |
 | 停止传播 | `PART_OF_STOP`（`part-of` 父级停止带下来的停，**不许伪装成 `USER_STOP`**，见 10.7） |
 | 管理器 | `MANAGER_SHUTDOWN`（管理器级停止，不复用用户手动停止规则，见 10.8） |
 
@@ -555,7 +578,7 @@ HOLD 语义有一个必然的循环依赖，必须先破掉：
    - 用户显式 `unpin`；
    - 用户 `start --unpin`（"这一次我明确要它跑"，一次性显式动作）；
    - **配对解除**：那个父 P 收到被受理的 `START_REQ`（或自己被 `reset`）时，解除它给子置的 `pin_stop`；父没重启就一直钉着。
-5. 落 `FAILED` 时 `pin_stop` 一并清除（终态不该带着一个"不许启动"的闸门，否则 `--check` 与 `start` 的行为会和 `FAILED` 自相矛盾）。
+5. 落 `STOPPED` 时 `pin_stop` 一并清除（终态不该带着一个"不许启动"的闸门，否则 `--check` 与 `start` 的行为会和终态自相矛盾）。
 
 于是"P 停 C 也停、旧账叫不醒它、P 起来（或人明确说要跑）才恢复"三件事同时成立，`part-of` 不会变成永久禁令，也不会变成"爹一停儿子自己爬起来"。
 
@@ -596,7 +619,7 @@ for (auto *svc : records) { svc->stop(false); svc->unpin(); }   // stop_all_serv
 | `ACTIVATION` | **无**（dinit 的服务一停 socket 就关，需求随之消失） | **新增**：让 socket 比服务活得久，但因此必须用 `pin` 兜住"停了别自己回来" |
 | `INTERNAL` | **无** | 新增（10.4，两个持有者） |
 | `closing` | **无**（dinit 用 `restart_enabled=false` + 逐单元 stop） | 新增（4.7） |
-| `FAILED` 主状态 + `reason` | **无**（dinit 只有 `STOPPED` 加 `stop_reason`） | 新增，"停了"与"坏了"必须可区分 |
+| `FAILED` 视图 + `reason` | `stop_reason`（`stopped_reason_t`，已含 `FAILED`/`EXECFAILED`/`TIMEDOUT` 等） | **半新增**：状态是 `STOPPED` 的派生视图，`reason` 与失败分类都是 dinit 已有的；我们只把"失败类"提升为对外可见的第五个名字 |
 
 最后两行是我们唯一的真实偏离，其余全是原有的机制。
 
@@ -641,4 +664,4 @@ for (auto *svc : records) { svc->stop(false); svc->unpin(); }   // stop_all_serv
 20. `INTERNAL` 只能由持有者经 `INTERNAL_RELEASE` 释放；`MANAGER_SHUTDOWN` 是管理器级停止，不得复用用户手动停止规则，也不得被 `refuse-manual-stop` 挡住。
 21. 停止期间受理的启动意图**不是垃圾**：它要么在清理完成后兑现，要么明确作废并留下痕迹；**不许无声消失**，也不许在旧实例消失之前兑现。
 22. `pin` 不是"意思变了"，而是"意思没变、暂时不执行"：`pin_stop` 让期望态 `STARTED` 也拒绝启动，`pin_start` 让期望态 `STOPPED` 也拒绝停止，`dept_pin_start` 沿 `depends-on` 传递。解除只有四条路径——`unpin`、`start --unpin`、`part-of` 父级重启的配对解除、关机强解；**没有"需求到达自动解除"**。`--force` 改得了期望态，改不了 `pin`。
-23. **不另造机制**：新概念先问 dinit 有没有（10.9 那张表），有就用它的名字和语义；没有才写新增理由。目前真正新增的只有 `ACTIVATION`、`INTERNAL`、`closing`、`FAILED`+`reason` 四项。
+23. **不另造机制**：新概念先问 dinit 有没有（10.9 那张表），有就用它的名字和语义；没有才写新增理由。目前真正新增的只有 `ACTIVATION`、`INTERNAL`、`closing` 三项，加上 `FAILED` 这个**派生视图**（不算存储态）。

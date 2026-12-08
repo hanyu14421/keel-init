@@ -569,7 +569,11 @@ static void rt06_echild(void)
         (void)!write(xp[1], &x, 1);
         _exit(0);
     }
-    CHECK(raw > 0); /* 断言只在父进程里做 */
+    if (raw <= 0) { /* fork 失败：先把管道两端关掉，避免失败路径泄漏 fd */
+        close(xp[0]);
+        close(xp[1]);
+    }
+    CHECK(raw > 0); /* 断言只在父进程里做（子进程已在上面的分支 _exit） */
     if (raw <= 0) {
         return;
     }

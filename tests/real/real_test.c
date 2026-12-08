@@ -563,12 +563,15 @@ static void rt06_echild(void)
     int xp[2];
     CHECK(pipe(xp) == 0);
     pid_t raw = fork();
-    CHECK(raw > 0);
-    if (raw == 0) {
+    if (raw == 0) { /* 子进程：只发一个字节再退，证明"确实已退出" */
         close(xp[0]);
         char x = 'x';
         (void)!write(xp[1], &x, 1);
         _exit(0);
+    }
+    CHECK(raw > 0); /* 断言只在父进程里做 */
+    if (raw <= 0) {
+        return;
     }
     close(xp[1]);
     CHECK(wait_readable(xp[0], g_deadline) == 1); /* 子进程确已退出（写端已关） */

@@ -390,11 +390,13 @@ S4 的产出要被如实读成两句话，不能混成一句：
   exec 成功时内核会关掉 fd 5（读 EOF）；exec 失败时 fd 5 还在，写 `EXECFAIL <errno>` 后 `_exit(127)`。
   所以**成败只看 fd 5 上是 EOF 还是数据，不看退出码**（RT-03 里专门断言"收尸之前就已判定失败"）。
 
-**已执行**：RT-01 `ok`（含"收尸前 `kill(pid,0)` 仍在、`has_status` 为假"）、RT-02 `exit-code 7`
+**已执行**（71 项断言）：RT-01 `ok`（含"收尸前 `kill(pid,0)` 仍在、`has_status` 为假"）、RT-02 `exit-code 7`
 （退出码落 8..15 位、低 7 位为 0）、RT-03 `exec-fail`（`EXECFAIL` 且 `errno == ENOENT`、退出 127）、
 RT-04 `sleep` + 单 PID `SIGTERM`、RT-05 `ignore-term`（TERM 后仍有进程、再 `SIGKILL` 收尸 9）、
-RT-06 `ECHILD` 三分（① 自己收过 → `EXPECTED_NO_CHILD`；② 被 `SIGCHLD` 处理里的另一个收尸人抢走 →
-`ACCOUNTING_ERROR`；③ 收一个从未登记的 PID → `OWNERSHIP_ERROR`）。
+RT-06 收尸三分（① 自己收过 → `EXPECTED_NO_CHILD`；② 被 `SIGCHLD` 处理里的另一个收尸人抢走 →
+`ACCOUNTING_ERROR`；③ **真实子进程、故意不登记**，内核照样把尸体交给我们 → `OWNERSHIP_ERROR`）。
+③ 原来拿 `999999` 测，只能证明 `waitpid` 对非子进程返回 `ECHILD`，已改成真子进程；
+分类顺序也随之改成「没登记先判归属错误」——能收不等于该收。
 
 **没执行（也故意不做）**
 

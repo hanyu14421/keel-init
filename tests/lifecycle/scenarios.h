@@ -49,5 +49,6 @@ void t_proc_exit_ok_both_stages(void);
 
 void t_new_round_clears_stop_override(void);
 void t_deps_failed_reference_contract(void);
+void t_failed_restart_req(void);
 
 #endif

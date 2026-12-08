@@ -123,7 +123,24 @@
   exec 失败、运行中停止、双单元错误隔离、启动超时、忽略 TERM 后 KILL。
 - 落地纪律：`kill()` 返回不置 `action_inflight`；`group_empty` 只认 `ESRCH`（`EPERM` 不当空）；
   `PROCS_GONE` 过 `had_procs` 门禁并带代际；exec 失败要等那个 fork 出来的进程收尸后才落账。
-- 明确没做：cgroup、subreaper、pidfd、重启策略、依赖图、socket/timer 激活、配置语言、CLI。
+- 明确没做（阶段 1 这一段）：cgroup、subreaper、pidfd、依赖图、socket/timer 激活、配置语言、CLI。
+
+## §7.1 阶段 2 第一批实现（事实清单，不含结论）
+
+- 重启策略：`keel_rt_spec` 增 `restart`（`NONE` / `ON_FAILURE` / `ALWAYS`）、`restart_delay_ms`、
+  `restart_limit_count`、`restart_interval_ms`；默认 200ms / 3 次 / 10s 窗口。
+- 状态机增事件 `KEEL_EV_RESTART_REQ`（追加在枚举末尾，避免 golden 里事件编号整体改号）：
+  只有 `FAILED` 受理，门槛与 `START_REQ` 相同（`SETTLED` 且 `is_settled()`），
+  开轮进 `STARTING(WAIT_RESTART)`，**不动 `refs`、不写 `pending_start`**。
+- 运行时：退出后按策略记账与排期（`maybe_schedule_restart`）、到点执行（`fire_restarts`）、
+  停止请求撤销（`keel_rt_stop`）、周期性扫描（`scan_units`）——最后一项是为了让"没有任何截止
+  时间会来叫醒它"的 `FAILED(TERMINATING)` / `STOPPING` 仍有收敛机会。
+- 用例：`tests/runtime/rt_test.c` 增 RT-18…RT-21（退避真等 80ms、预算耗尽后保持 `FAILED`、
+  策略 `NONE` 不重启、退避期间 stop 撤销）；`tests/helpers/svcprobe.c` 增 `flaky` 模式。
+  状态机侧增场景 44 `t_failed_restart_req`，golden 改名 `tests/golden/lifecycle-44.trace`。
+- 行为来源与"明确不跟"的部分单列在 `docs/LIFECYCLE-REFERENCE.md`。
+- 仍未做：依赖图与启动顺序、socket/timer 激活、配置语言、CLI、进程组与多次 attempt 的
+  资源域证据（阶段 2 判据里关于进程组的那一半仍为空）。
 - 未证实：多进程/进程组排空、后代逃逸、长时间运行下的资源回收、PID 1 位置上的行为。
 
 ## §8 本轮状态与待裁定

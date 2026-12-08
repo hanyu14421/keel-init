@@ -77,6 +77,7 @@ prop_test = executable('prop_test',
 keel_runtime = static_library('keel_runtime',
   'src/keel_runtime.c',
   'src/keel_rt_log.c',
+  'src/keel_rt_sched.c',
   'src/keel_rt_spawn.c',
   include_directories : inc,
   link_with : core)

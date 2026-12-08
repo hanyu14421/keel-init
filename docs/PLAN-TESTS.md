@@ -186,7 +186,7 @@ CI 增加一步：测试进程设 `KEEL_TRACE=<tmp>` 时导出 trace 并与 gold
 
 - 六个场景文件里 22 个 `keel_unit u; keel_unit_init(&u);` 全部改为 `keel_unit u = fresh();`（含 `a`/`b`/`v` 三个多单元场景），入口唯一化。
 - `fresh()` 初始化后立刻检查初始帧，违反即报「场景名 + step 0 + 编号」。
-- 执行顺序与 golden 格式未动：`fresh()` 不写 trace，接线前后 `tests/golden/lifecycle-19.trace` md5 不变（S3 起该文件改名 `lifecycle-43.trace`，见 §12）（`5fd87efbaa51bcdf132035f3ef6f6bc2`）。
+- 执行顺序与 golden 格式未动：`fresh()` 不写 trace，接线前后 `tests/golden/lifecycle-19.trace` md5 不变（S3 起该文件改名 `lifecycle-44.trace`，见 §12）（`5fd87efbaa51bcdf132035f3ef6f6bc2`）。
 - **唯一无法走 `fresh()` 的地方**及其原因：`tests/lifecycle/test_invariants.c` 里的 `init_unit()`。它是检查器自测，要构造状态机永远走不到的非法帧，且该可执行不链接 `harness.c`（`fresh()` 依赖 harness 的全局场景名与失败计数）。它的初始帧单独检查：`t_legal_frames()` 第一项就是 `keel_check_invariants(&u) == 0`。
 
 ### 11.3 harness 接线

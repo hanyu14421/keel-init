@@ -1,7 +1,6 @@
 /* test_main.c — 注册并按原顺序执行全部场景。 */
 #include "harness.h"
 #include "scenarios.h"
-#include "scenarios.h"
 
 #include <stdlib.h>
 
@@ -63,6 +62,7 @@ int main(void)
     RUN(t_proc_exit_ok_both_stages);
     RUN(t_new_round_clears_stop_override);
     RUN(t_deps_failed_reference_contract);
+    RUN(t_failed_restart_req);
 #undef RUN
 
     sc_total = no;

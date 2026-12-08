@@ -509,6 +509,23 @@ static void do_stopping(keel_unit *u, keel_input in, keel_outcome *out)
 static void do_failed(keel_unit *u, keel_input in, keel_outcome *out)
 {
     switch (in.ev) {
+    case KEEL_EV_RESTART_REQ:
+        /* 自动重启：不增加引用（策略方不是新的所有者），不写 pending_start，
+         * 门槛与 START_REQ 一致：必须先 SETTLED 且资源真的干净。
+         * 不满足就什么都不做——由策略方下一轮再投，绝不"先排队后放行"。 */
+        if (u->sub == KEEL_SETTLED && is_settled(u)) {
+            open_round(u);
+            u->attempt_gen++;
+            u->st = KEEL_STARTING;
+            u->sub = KEEL_TERMINATING;
+            u->phase = KEEL_PHASE_WAIT_RESTART;
+            u->proc_exists = false;
+            u->action_inflight = false;
+            u->delayed = false;
+            out->start_now = true;
+            out->changed = true;
+        }
+        break;
     case KEEL_EV_START_REQ:
         u->refs++;
         if (u->sub == KEEL_SETTLED && is_settled(u)) {

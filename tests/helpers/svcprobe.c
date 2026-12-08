@@ -22,6 +22,8 @@
  *   sleep       记 READY 后等 fd 4（TERM/KILL 用）
  *   ignore-term 先忽略 SIGTERM，再记 READY，再等 fd 4
  *   exec-fail   立刻 execv 一个不存在的路径，按上面的约定报失败
+ *   flaky f n   在状态文件 f 里累加自己的第几次启动；前 n 次 READY 后 _exit(7)，
+ *               之后 READY 后 _exit(0)。用来验证重启策略（退避、预算、撤销）
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -105,6 +107,28 @@ int main(int argc, char **argv)
 
     if (strcmp(mode, "exec-fail") == 0) {
         return run_exec_fail();
+    }
+    if (strcmp(mode, "flaky") == 0) {
+        long fail_times = (argc > 3) ? strtol(argv[3], NULL, 10) : 0;
+        int fd = open(argv[2], O_RDWR | O_CREAT, 0600);
+        if (fd < 0) {
+            _exit(124);
+        }
+        char b[32];
+        memset(b, 0, sizeof b);
+        ssize_t r = read(fd, b, sizeof b - 1);
+        long n = (r > 0) ? strtol(b, NULL, 10) : 0;
+        n++;
+        char w[32];
+        int len = snprintf(w, sizeof w, "%ld", n);
+        if (len > 0 && (size_t)len < sizeof w) {
+            if (lseek(fd, 0, SEEK_SET) == 0) {
+                say(fd, w, (size_t)len);
+            }
+        }
+        (void)close(fd);
+        say_pid(FD_NOTIFY, "READY");
+        _exit(n <= fail_times ? 7 : 0);
     }
     /* 普通模式：到此没有 exec 失败，直接关掉报告端让测试侧读 EOF。 */
     (void)close(FD_EXEC);

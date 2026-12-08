@@ -87,7 +87,9 @@ typedef enum {
     KEEL_EV_CLEANUP_FAILED,  /* 清理明确失败（SIGKILL 后仍不空） */
     KEEL_EV_RESET,           /* 人工 reset */
     KEEL_EV_SHUTDOWN,        /* 管理器关机 */
-    KEEL_EV_SCAN             /* 周期性资源扫描 / 清理完成回调 */
+    KEEL_EV_SCAN,            /* 周期性资源扫描 / 清理完成回调 */
+    /* 新增事件一律追加在末尾：golden 轨迹里事件是数字，插在中间会让全表改号。 */
+    KEEL_EV_RESTART_REQ      /* 自动重启请求（策略方发起，不是新的激活请求） */
 } keel_event;
 
 /* 一个事件。gen 为发送方自称的代际；0 表示"无代际"（内部定时器之类）。

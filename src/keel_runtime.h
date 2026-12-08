@@ -34,6 +34,25 @@
 #define KEEL_RT_DEFAULT_STOP_GRACE_MS 3000U
 #define KEEL_RT_DEFAULT_KILL_WAIT_MS 5000U
 
+/* 重启策略默认值：直接取 dinit 的出厂设置（restart-delay 0.2s、
+ * restart-limit-interval 10s、restart-limit-count 3），见
+ * doc/manpages/dinit-service.5.m4 与 src/baseproc-service.cc:301-303。
+ * systemd 的 RestartSec 默认 100ms，本骨架不跟。 */
+#define KEEL_RT_DEFAULT_RESTART_DELAY_MS 200U
+#define KEEL_RT_DEFAULT_RESTART_LIMIT_COUNT 3U
+#define KEEL_RT_DEFAULT_RESTART_INTERVAL_MS 10000U
+
+/* 自动重启的触发面（不是 systemd 的七种 Restart= 全集，也不是 dinit 的三种模式复印件）：
+ *   NONE        不重启（默认）
+ *   ON_FAILURE  只在"运行期非故障类退出的补集"上重启：非 0 退出、或非"干净信号"杀死
+ *   ALWAYS      运行期任何意外退出都重启（oneshot 的正常退出除外）
+ * "运行期"限定由运行时保证：没进过 RUNNING 的失败（exec 失败 / 启动超时）一律不重启。 */
+typedef enum {
+    KEEL_RT_RESTART_NONE = 0,
+    KEEL_RT_RESTART_ON_FAILURE,
+    KEEL_RT_RESTART_ALWAYS
+} keel_rt_restart_policy;
+
 /* 一个单元的静态配置。argv 必须以 NULL 结尾，argv[0] 是可执行路径。 */
 typedef struct {
     const char *name;
@@ -42,6 +61,12 @@ typedef struct {
     unsigned stop_grace_ms;    /* 0 → 默认 3s；TERM 到 KILL 的宽限 */
     unsigned kill_wait_ms;     /* 0 → 默认 5s；KILL 后等排空的兜底 */
     bool oneshot;              /* oneshot 单元：成功退出即 STOPPED（状态机既有语义） */
+
+    /* 重启策略（0 → 取上面的默认值；restart_limit_count 显式给 0 表示"不限制"） */
+    keel_rt_restart_policy restart;
+    unsigned restart_delay_ms;
+    unsigned restart_limit_count;
+    unsigned restart_interval_ms;
 } keel_rt_spec;
 
 /* 一个运行时单元。字段对外开放是为了让测试能断言事实；
@@ -78,6 +103,17 @@ typedef struct {
     uint64_t grace_deadline;
     uint64_t kill_deadline;
     uint64_t rescan_deadline;
+
+    /* 重启策略与预算（跨 attempt 不重置：预算是"一段时间内重启几次"，不是"每轮几次"） */
+    keel_rt_restart_policy policy;
+    unsigned restart_delay_ms;
+    unsigned restart_limit_count;
+    unsigned restart_interval_ms;
+    unsigned restarts;          /* 当前窗口内已用掉的重启次数 */
+    uint64_t restart_window_start; /* 0 = 窗口未开 */
+    uint64_t restart_at;        /* 计划重启的时刻；0 = 没有计划 */
+    uint64_t last_spawn_at;     /* 上次 spawn 时刻：退避从它起算（dinit 同口径） */
+    bool restart_wanted;
 
     /* 日志去重 */
     keel_state logged_st;

@@ -28,4 +28,11 @@ void keel_rt_log_state(keel_rt *rt, keel_rt_unit *u);
 /* 装三条通道并 fork/exec。返回 0 成功，-1 失败（errno 已设，单元级错误）。 */
 int keel_rt_spawn(keel_rt *rt, keel_rt_unit *u);
 
+/* 投一条事件并执行副作用标记（spawn / 通知 / 状态日志）。 */
+void dispatch_and_act(keel_rt *rt, keel_rt_unit *u, keel_event ev, int payload);
+
+/* 到点执行计划重启；把没有任何截止会来叫醒的失败/停止单元推一下。 */
+void fire_restarts(keel_rt *rt, uint64_t now);
+void scan_units(keel_rt *rt);
+
 #endif /* KEEL_RT_INTERNAL_H */

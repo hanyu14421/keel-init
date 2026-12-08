@@ -329,6 +329,143 @@ static void rt17(char *probe)
     keel_rt_close(&rt);
 }
 
+/* ---------- 阶段 2 第一批：重启策略 ---------- */
+
+/* 自造一个状态文件路径（musl/glibc 通用，不用 mkstemp 以免 fd 泄漏进被跟踪进程组）。 */
+static void state_path(char *buf, size_t n, const char *tag)
+{
+    (void)snprintf(buf, n, "/tmp/keel-rt-flaky-%ld-%s", (long)getpid(), tag);
+    (void)unlink(buf);
+}
+
+/* RT-18：ON_FAILURE + 退避 → 第一次失败后重启，第二次成功退出；
+ * 退避必须真的等过（这段耗时就是证据），且新 attempt 的代际必须递增。 */
+static void rt18(char *probe)
+{
+    char f[128];
+    state_path(f, sizeof f, "18");
+    char m[] = "flaky";
+    char n1[] = "1";
+    char *argv[] = { probe, m, f, n1, NULL };
+    keel_rt_spec sp[] = { { .name = "r",
+                            .argv = argv,
+                            .oneshot = true,
+                            .restart = KEEL_RT_RESTART_ON_FAILURE,
+                            .restart_delay_ms = 80U,
+                            .restart_limit_count = 3U } };
+    keel_rt rt;
+    size_t mark = log_mark();
+    uint64_t t0 = now_ms();
+    CHECK(keel_rt_init(&rt, sp, 1, g_log) == 0);
+    CHECK(keel_rt_start(&rt, "r") == 0);
+    CHECK(keel_rt_run(&rt, 0) == 0);
+    const keel_rt_unit *u = unit(&rt, "r");
+    CHECK(u != NULL);
+    if (u != NULL) {
+        CHECK(u->restarts == 1U);
+        CHECK(u->sm.attempt_gen == 2U);
+        CHECK(u->sm.st == KEEL_STOPPED); /* 第二次成功：oneshot 的终局 */
+        CHECK(u->sm.cause == KEEL_CAUSE_EXIT_SUCCESS);
+        CHECK(log_has(mark, "STARTING(WAIT_RESTART)"));
+        CHECK(log_has(mark, "计划重启"));
+        CHECK(now_ms() - t0 >= 80U); /* 退避是真等出来的，不是"记个数就算" */
+    }
+    keel_rt_close(&rt);
+    (void)unlink(f);
+}
+
+/* RT-19：预算耗尽 → 不再重启，保持 FAILED，且不把 FAILED 洗成 STOPPED。
+ * 预算口径：limit=1、窗口 10s，第一次失败用掉唯一一次重启，第二次失败即耗尽。 */
+static void rt19(char *probe)
+{
+    char f[128];
+    state_path(f, sizeof f, "19");
+    char m[] = "flaky";
+    char n9[] = "99";
+    char *argv[] = { probe, m, f, n9, NULL };
+    keel_rt_spec sp[] = { { .name = "r",
+                            .argv = argv,
+                            .restart = KEEL_RT_RESTART_ON_FAILURE,
+                            .restart_delay_ms = 1U,
+                            .restart_limit_count = 1U,
+                            .restart_interval_ms = 10000U } };
+    keel_rt rt;
+    size_t mark = log_mark();
+    CHECK(keel_rt_init(&rt, sp, 1, g_log) == 0);
+    CHECK(keel_rt_start(&rt, "r") == 0);
+    CHECK(keel_rt_run(&rt, 0) == 0);
+    const keel_rt_unit *u = unit(&rt, "r");
+    CHECK(u != NULL);
+    if (u != NULL) {
+        CHECK(u->restarts == 1U);
+        CHECK(u->sm.attempt_gen == 2U); /* 只attempt 两次：预算用完就停 */
+        CHECK(u->sm.st == KEEL_FAILED);
+        CHECK(u->sm.sub == KEEL_SETTLED);
+        CHECK(!u->sm.budget_ok);
+        CHECK(u->sm.cause == KEEL_CAUSE_EXIT_FAILURE);
+        CHECK(log_has(mark, "重启预算耗尽"));
+    }
+    keel_rt_close(&rt);
+    (void)unlink(f);
+}
+
+/* RT-20：策略 NONE → 失败就是终局，不重启、attempt 只有一轮。 */
+static void rt20(char *probe)
+{
+    char m1[] = "exit-code";
+    char m2[] = "5";
+    char *argv[] = { probe, m1, m2, NULL };
+    keel_rt_spec sp[] = { { .name = "r", .argv = argv } };
+    keel_rt rt;
+    size_t mark = log_mark();
+    CHECK(keel_rt_init(&rt, sp, 1, g_log) == 0);
+    CHECK(keel_rt_start(&rt, "r") == 0);
+    CHECK(keel_rt_run(&rt, 0) == 0);
+    const keel_rt_unit *u = unit(&rt, "r");
+    CHECK(u != NULL);
+    if (u != NULL) {
+        CHECK(u->restarts == 0U);
+        CHECK(u->sm.attempt_gen == 1U);
+        CHECK(u->sm.st == KEEL_FAILED);
+        CHECK(u->sm.sub == KEEL_SETTLED);
+        CHECK(!log_has(mark, "计划重启"));
+    }
+    keel_rt_close(&rt);
+}
+
+/* RT-21：退避期间被 stop → 计划重启必须被撤销（dinit 用 desired_state 抑制自动重启）。
+ * 退避给 1000ms，留足撤销窗口。 */
+static void rt21(char *probe)
+{
+    char f[128];
+    state_path(f, sizeof f, "21");
+    char m[] = "flaky";
+    char n9[] = "99";
+    char *argv[] = { probe, m, f, n9, NULL };
+    keel_rt_spec sp[] = { { .name = "r",
+                            .argv = argv,
+                            .restart = KEEL_RT_RESTART_ON_FAILURE,
+                            .restart_delay_ms = 1000U,
+                            .restart_limit_count = 3U } };
+    keel_rt rt;
+    size_t mark = log_mark();
+    CHECK(keel_rt_init(&rt, sp, 1, g_log) == 0);
+    CHECK(keel_rt_start(&rt, "r") == 0);
+    /* 只跑到"计划重启 + 等退避"：这时单元不终结，所以 run 必然被总截止打断 */
+    CHECK(keel_rt_run(&rt, 200) == 1);
+    keel_rt_unit *u = &rt.units[keel_rt_find(&rt, "r")];
+    CHECK(u->restart_wanted);
+    CHECK(keel_rt_stop(&rt, "r") == 0);
+    CHECK(!u->restart_wanted);
+    CHECK(keel_rt_run(&rt, 0) == 0);
+    CHECK(u->sm.attempt_gen == 1U); /* 撤销后没有再起一轮 */
+    CHECK(u->sm.st == KEEL_FAILED);
+    CHECK(u->sm.sub == KEEL_SETTLED);
+    CHECK(log_has(mark, "停止请求撤销了计划重启"));
+    keel_rt_close(&rt);
+    (void)unlink(f);
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 2) {
@@ -345,6 +482,10 @@ int main(int argc, char **argv)
     rt15(probe);
     rt16();
     rt17(probe);
+    rt18(probe);
+    rt19(probe);
+    rt20(probe);
+    rt21(probe);
 
     (void)fflush(g_log);
     (void)printf("rt_test: 通过 %d 项，失败 %d 项\n", g_pass, g_fail);

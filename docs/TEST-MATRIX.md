@@ -161,6 +161,7 @@
 - `CLEANUP_TIMEOUT`
 - `PROC_CREATED`
 - `PROC_EXIT_SIG`
+- `RESTART_REQ`
 - `SCAN`
 
 ## 枚举存在、但没有任何 case 的事件

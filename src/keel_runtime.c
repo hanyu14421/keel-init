@@ -107,6 +107,20 @@ int keel_rt_init(keel_rt *rt, const keel_rt_spec *specs, size_t n, FILE *log)
         u->kill_wait_ms = specs[i].kill_wait_ms != 0U ? specs[i].kill_wait_ms
                                                       : KEEL_RT_DEFAULT_KILL_WAIT_MS;
         u->sm.oneshot = specs[i].oneshot;
+        u->policy = specs[i].restart;
+        u->restart_delay_ms = specs[i].restart_delay_ms != 0U
+                                  ? specs[i].restart_delay_ms
+                                  : KEEL_RT_DEFAULT_RESTART_DELAY_MS;
+        u->restart_limit_count = (specs[i].restart == KEEL_RT_RESTART_NONE)
+                                     ? 0U
+                                     : (specs[i].restart_limit_count != 0U
+                                            ? specs[i].restart_limit_count
+                                            : KEEL_RT_DEFAULT_RESTART_LIMIT_COUNT);
+        u->restart_interval_ms = specs[i].restart_interval_ms != 0U
+                                     ? specs[i].restart_interval_ms
+                                     : KEEL_RT_DEFAULT_RESTART_INTERVAL_MS;
+        u->sm.restart_allowed = specs[i].restart != KEEL_RT_RESTART_NONE;
+        u->sm.budget_ok = u->sm.restart_allowed;
         u->pid = 0;
         u->pgid = 0;
         u->notify_fd = -1;
@@ -124,8 +138,84 @@ int keel_rt_init(keel_rt *rt, const keel_rt_spec *specs, size_t n, FILE *log)
 
 /* ---------- 投事件 + 执行标记 ---------- */
 
-static void dispatch_and_act(keel_rt *rt, keel_rt_unit *u, keel_event ev,
-                             int payload)
+/* 这次退出算不算"失败"？口径取 dinit 的 PROCESS_ERR（proc-service.cc:246-259）：
+ * 非 0 退出算失败；被信号杀死时，SIGHUP/SIGINT/SIGUSR1/SIGUSR2/SIGTERM 视为干净退出，
+ * 其余信号算失败。systemd 的 on-failure 口径相同（四信号 + 超时），超时那一半不跟：
+ * 本骨架的启动超时不重启（dinit failed_to_start 也不重启）。 */
+static bool exit_is_failure(keel_event ev, int payload)
+{
+    if (ev == KEEL_EV_PROC_EXIT_FAIL)
+        return true;
+    if (ev != KEEL_EV_PROC_EXIT_SIG)
+        return false;
+    switch (payload) {
+    case SIGHUP:
+    case SIGINT:
+    case SIGUSR1:
+    case SIGUSR2:
+    case SIGTERM:
+        return false;
+    default:
+        return true;
+    }
+}
+
+/* 退出之后按策略决定要不要重启。只做决定与记账，不 spawn。
+ * 三条约束：① 必须进过 RUNNING（启动期失败不重启）；② 预算按"窗口内次数"算；
+ * ③ 计划重启期间 delayed 必须为真，否则单元会在 is_settled() 为真时被当成终结，
+ *    新 attempt 就会在旧 attempt 结算前起来（这是底线 2）。 */
+static void maybe_schedule_restart(keel_rt *rt, keel_rt_unit *u, keel_event ev,
+                                   int payload)
+{
+    if (u->sm.st != KEEL_FAILED || u->policy == KEEL_RT_RESTART_NONE)
+        return;
+    if (!u->ready_seen) {
+        keel_rt_log(rt, "[%s] 启动期失败，不自动重启（策略只作用于运行期退出）", u->name);
+        return;
+    }
+    bool failed_exit = exit_is_failure(ev, payload);
+    if (u->policy == KEEL_RT_RESTART_ON_FAILURE && !failed_exit)
+        return;
+    /* oneshot 的正常退出是终局：systemd 对 Type=oneshot 直接拒绝 always/on-success */
+    if (u->sm.oneshot && !failed_exit)
+        return;
+
+    uint64_t now = keel_rt_now_ms();
+    if (u->restart_limit_count != 0U) {
+        if (u->restart_window_start == 0U ||
+            now - u->restart_window_start >= u->restart_interval_ms) {
+            u->restart_window_start = now;
+            u->restarts = 0; /* 窗口外重置：dinit check_restart 的 else 分支同口径 */
+        }
+        if (u->restarts >= u->restart_limit_count) {
+            u->sm.budget_ok = false;
+            keel_rt_log(rt,
+                        "[%s] 重启预算耗尽（%u 次 / %u ms 窗口）：保持 FAILED，不再重启",
+                        u->name, u->restarts, u->restart_interval_ms);
+            return;
+        }
+    }
+    u->restarts++;
+    u->sm.budget_ok = true;
+
+    /* 退避从上次 spawn 起算：不足 delay 就补剩余（dinit restart_ps_process 同口径） */
+    uint64_t due = now;
+    if (u->restart_delay_ms != 0U && u->last_spawn_at != 0U) {
+        uint64_t since = now - u->last_spawn_at;
+        if (since < u->restart_delay_ms)
+            due = now + (uint64_t)(u->restart_delay_ms - since);
+    }
+    u->restart_at = due;
+    u->restart_wanted = true;
+    u->sm.delayed = true;
+    keel_rt_log(rt, "[%s] 计划重启：第 %u 次（预算 %u/%u），%llu ms 后", u->name,
+                u->restarts, u->restarts,
+                u->restart_limit_count != 0U ? u->restart_limit_count : 0U,
+                (unsigned long long)(due - now));
+}
+
+void dispatch_and_act(keel_rt *rt, keel_rt_unit *u, keel_event ev,
+                     int payload)
 {
     keel_input in = { .ev = ev, .gen = u->sm.attempt_gen, .payload = payload };
     keel_outcome out = keel_dispatch(&u->sm, in);
@@ -136,6 +226,7 @@ static void dispatch_and_act(keel_rt *rt, keel_rt_unit *u, keel_event ev,
     }
     if (out.start_now) {
         reset_attempt(u); /* 新开一轮：本轮事实清零，不沿用上一轮 */
+        u->last_spawn_at = keel_rt_now_ms();
         if (keel_rt_spawn(rt, u) != 0) {
             /* 起不来不是"已运行"：本轮没有进程，组按"空"记；
              * 再按 EXEC_FAILED 落账，失败留在本单元里。 */
@@ -147,6 +238,9 @@ static void dispatch_and_act(keel_rt *rt, keel_rt_unit *u, keel_event ev,
             (void)keel_dispatch(&u->sm, f);
         }
     }
+    if (ev == KEEL_EV_PROC_EXIT_OK || ev == KEEL_EV_PROC_EXIT_FAIL ||
+        ev == KEEL_EV_PROC_EXIT_SIG)
+        maybe_schedule_restart(rt, u, ev, payload);
     if (out.notify != KEEL_NOTIFY_NONE)
         keel_rt_log(rt, "[%s] 通知 %s gen=%u", u->name, keel_notify_name(out.notify),
                  u->sm.attempt_gen);
@@ -192,6 +286,13 @@ static void on_exec_report(keel_rt *rt, keel_rt_unit *u)
 static void on_notify(keel_rt *rt, keel_rt_unit *u)
 {
     if (u->notify_fd < 0)
+        return;
+    /* 顺序纪律：exec 握手没过之前，READY 不算就绪证据。
+     * 子进程可能在 exec 成功（内核关掉 fd 5）之后、我们读到那个 EOF 之前就把 READY 写进来；
+     * 若先消费 READY，状态机会在 phase=EXEC/WAIT_DEPS 上直接进 RUNNING，
+     * 随后的 PROC_CREATED 落在 RUNNING 里被忽略，整轮就"没有 PROC_CREATED"了。
+     * 越快越容易中：ASan 慢机器上少，musl 静态链接上会中。 */
+    if (u->exec_pending)
         return;
     char b[64];
     ssize_t r = read(u->notify_fd, b, sizeof b - 1U);
@@ -425,13 +526,14 @@ static int next_timeout_ms(const keel_rt *rt, uint64_t now)
     uint64_t best = UINT64_MAX;
     for (size_t i = 0; i < rt->n; i++) {
         const keel_rt_unit *u = &rt->units[i];
-        uint64_t ds[5];
+        uint64_t ds[6];
         ds[0] = u->handshake_deadline;
         ds[1] = u->start_deadline;
         ds[2] = u->grace_deadline;
         ds[3] = u->kill_deadline;
         ds[4] = u->rescan_deadline;
-        for (int k = 0; k < 5; k++) {
+        ds[5] = u->restart_at;
+        for (int k = 0; k < 6; k++) {
             if (ds[k] != 0 && ds[k] < best)
                 best = ds[k];
         }
@@ -458,7 +560,16 @@ int keel_rt_stop(keel_rt *rt, const char *name)
     int idx = keel_rt_find(rt, name);
     if (idx < 0)
         return -1;
-    dispatch_and_act(rt, &rt->units[idx], KEEL_EV_STOP_REQ, 0);
+    keel_rt_unit *u = &rt->units[idx];
+    if (u->restart_wanted) {
+        /* 停止请求撤销计划重启：dinit 靠 desired_state != STARTED 抑制自动重启
+         * （src/service.cc:741-752），这里用"清掉计划 + 落 delayed"达到同一效果。 */
+        u->restart_wanted = false;
+        u->restart_at = 0;
+        u->sm.delayed = false;
+        keel_rt_log(rt, "[%s] 停止请求撤销了计划重启", u->name);
+    }
+    dispatch_and_act(rt, u, KEEL_EV_STOP_REQ, 0);
     return 0;
 }
 
@@ -474,7 +585,9 @@ int keel_rt_run(keel_rt *rt, unsigned max_ms)
         uint64_t now = keel_rt_now_ms();
         if (stop_at != 0 && now >= stop_at)
             return 1;
+        fire_restarts(rt, now);
         fire_deadlines(rt, now);
+        scan_units(rt);
 
         struct pollfd pfds[1 + 2 * KEEL_RT_MAX_UNITS];
         size_t nf = 0;

@@ -88,7 +88,7 @@ refs 变化  →  desired_state 与当前一致  →  无状态转换，仅审�
 
 ## 5. 注解（每个注都是一条契约）
 
-**注 A：`STARTING` 期间进程退出 / 启动类失败**。只要本轮曾创建过被跟踪进程，进程退出就一律进 `FAILED(TERMINATING)`，由它在内部收尾；**不得**因为主进程退出了就认为"已经停干净"，也不得凭此直接进 `WAIT_RESTART`。`PROCS_GONE`（子阶段转 `SETTLED`）之后按注 E 决定：有重启余量且**本轮曾经进过 `RUNNING`** → `STARTING(WAIT_RESTART)`；耗尽或从未进过 `RUNNING` → 停在 `FAILED(RESTART_EXHAUSTED, SETTLED)`。只有"从未创建任何进程"的 `EXEC_FAILED` / `START_FAILED` / `START_TIMEOUT`，才允许按 `STATE.md` 4.1 跳过 `STOPPING`，直接落 `FAILED(*, SETTLED)`。
+**注 A：`STARTING` 期间进程退出 / 启动类失败**。只要本轮曾创建过被跟踪进程，进程退出就一律进 `FAILED(TERMINATING)`，由它在内部收尾；**不得**因为主进程退出了就认为"已经停干净"，也不得凭此直接进 `WAIT_RESTART`。`PROCS_GONE`（子阶段转 `SETTLED`）之后按注 E 决定：有重启余量且**本轮曾经进过 `RUNNING`** → `STARTING(WAIT_RESTART)`；从未进过 `RUNNING` 的一轮**不算"重启用尽"**：按实际失败原因定案（`EXIT_FAILURE` / `SIGNAL` / `START_TIMEOUT` / `EXEC_FAILED` / `START_FAILED`），落 `FAILED(*, SETTLED)`；只有从 `RUNNING` 掉下来且预算耗尽才是 `RESTART_EXHAUSTED`。只有"从未创建任何进程"的 `EXEC_FAILED` / `START_FAILED` / `START_TIMEOUT`，才允许按 `STATE.md` 4.1 跳过 `STOPPING`，直接落 `FAILED(*, SETTLED)`。
 
 **裁定（禁止启动失败自动重启）**：`STARTING` 期间的启动动作失败——`EXEC_FAILED`、`START_FAILED`、`START_TIMEOUT`，以及"第一次拉起就退了"这类从未进过 `RUNNING` 的退出——**一律不进 `WAIT_RESTART`**，不管重启预算还剩多少。重启预算只适用于**已经成功进入 `RUNNING` 之后**的运行期故障。理由是启动失败意味着服务尚未证明自己能建起一个可用的运行实例，自动重试只会把配置错、权限错、可执行文件缺失这类确定性故障变成反复重试，掩盖真正的失败原因。要再试只能走人工 `START_REQ`（`FAILED(SETTLED)` 开门）或 `reset`。
 

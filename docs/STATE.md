@@ -99,6 +99,8 @@ STOPPING 侧  SIGTERM_SENT   SIGKILL_SENT   WAIT_PROCS_GONE
 
 正因为 `FAILED` 是视图，本节所有规则**只针对"落 `STOPPED`"写一遍**，`FAILED` 自动继承，不再重复。
 
+**落点判定的实现边界见 [`LANDING.md`](LANDING.md)**：`start` / `stop` 两条路径只做动作、不写终态；`state` 与 `reason` 各自只有一个写入执行点。
+
 ### 4.1 进入终态的条件（"干净"前提，不可放宽）
 
 落 `STOPPED` 必须同时满足：无存活进程、cgroup 已空（若启用）、无正在执行的生命周期动作、无待处理的内部延迟任务。

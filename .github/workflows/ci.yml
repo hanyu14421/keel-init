@@ -24,7 +24,7 @@ jobs:
           - { compiler: gcc-13, arch: aarch64, runner: ubuntu-24.04-arm }
           - { compiler: clang-18, arch: aarch64, runner: ubuntu-24.04-arm }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -48,7 +48,7 @@ jobs:
         run: sh scripts/build_strict.sh
       - name: Upload build evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: strict-${{ matrix.compiler }}-${{ matrix.arch }}
           path: |
@@ -67,7 +67,7 @@ jobs:
           - { arch: x86_64, runner: ubuntu-24.04 }
           - { arch: aarch64, runner: ubuntu-24.04-arm }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Run the same Meson build on real musl
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
@@ -83,7 +83,7 @@ jobs:
             '
       - name: Upload musl evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: musl-${{ matrix.arch }}
           path: build/
@@ -110,7 +110,7 @@ jobs:
           - { sanitizer: address, compiler: clang-18, arch: aarch64, runner: ubuntu-24.04-arm }
           - { sanitizer: undefined, compiler: clang-18, arch: aarch64, runner: ubuntu-24.04-arm }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install sanitizer toolchains
         run: |
           sudo apt-get update
@@ -139,7 +139,7 @@ jobs:
           meson test -C build --print-errorlogs
       - name: Upload sanitizer evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sanitizer-${{ matrix.sanitizer }}-${{ matrix.compiler }}-${{ matrix.arch }}
           path: build/meson-logs/
@@ -156,7 +156,7 @@ jobs:
           - { arch: x86_64, runner: ubuntu-24.04 }
           - { arch: aarch64, runner: ubuntu-24.04-arm }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install toolchain
         run: |
           sudo apt-get update
@@ -173,7 +173,7 @@ jobs:
           sh scripts/build_strict.sh || { cat build/strict.log; exit 1; }
       - name: Upload analyzer evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: gcc-analyzer-${{ matrix.arch }}
           path: build/strict.log
@@ -190,7 +190,7 @@ jobs:
           - { arch: x86_64, runner: ubuntu-24.04 }
           - { arch: aarch64, runner: ubuntu-24.04-arm }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install toolchain
         run: |
           sudo apt-get update
@@ -212,7 +212,7 @@ jobs:
             src/keel_lifecycle.c tests/lifecycle_test.c
       - name: Upload analyzer evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: clang-analyzer-${{ matrix.arch }}
           path: |

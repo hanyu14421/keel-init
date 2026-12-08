@@ -91,7 +91,9 @@ jobs:
                   apt-get update
                   apt-get install -y --no-install-recommends \
                     gcc-13 clang-18 lld meson ninja-build file \
-                    python3 ca-certificates
+                    python3 python3-venv ca-certificates
+                  python3 -m venv /opt/meson-venv
+                  /opt/meson-venv/bin/pip install 'meson>=1.4'
                   ;;
                 alpine)
                   apk update
@@ -128,6 +130,9 @@ jobs:
           docker exec -e DISTRO="$DISTRO" -e EXPECTED_ARCH="$ARCH" \
             "$DISTRO_CONTAINER" sh -euc '
               test "$(uname -m)" = "$EXPECTED_ARCH"
+              if [ "$DISTRO" = ubuntu ]; then
+                export PATH="/opt/meson-venv/bin:$PATH"
+              fi
               sh scripts/check_lines.sh
 
               run_config() {

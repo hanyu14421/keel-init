@@ -209,7 +209,7 @@ jobs:
             -p build \
             -checks=clang-analyzer-* \
             -warnings-as-errors='*' \
-            src/keel_lifecycle.c tests/lifecycle/
+            src/keel_lifecycle.c tests/lifecycle/*.c
       - name: Upload analyzer evidence
         if: always()
         uses: actions/upload-artifact@v7

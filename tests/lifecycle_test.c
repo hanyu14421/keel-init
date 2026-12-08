@@ -4,17 +4,77 @@
 #include "../src/keel_lifecycle.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int fails;
+static unsigned asserts_run;   /* 本场景执行的断言条数 */
+static unsigned step_no;       /* 本场景的事件序号 */
+
+/* ---- trace：只放稳定字段，不放地址、不放未初始化内存 ----
+ * 设 KEEL_TRACE=<路径> 时写一份逐字节可比的快照，用来证明拆分前后行为一致。 */
+static FILE *trace;
+static const char *sc_name;
+static unsigned sc_no;
 
 #define CHECK(cond)                                                          \
     do {                                                                     \
+        asserts_run++;                                                       \
         if (!(cond)) {                                                       \
             printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond);           \
             fails++;                                                         \
         }                                                                    \
     } while (0)
+
+static void out_i(int v) { fprintf(trace, " %d", v); }
+
+static keel_outcome step(keel_unit *u, keel_input in);
+
+static void scenario_begin(const char *name, unsigned no)
+{
+    sc_name = name;
+    sc_no = no;
+    asserts_run = 0;
+    step_no = 0;
+    if (trace)
+        fprintf(trace, "# scenario %u %s\n", no, name);
+}
+
+static void scenario_end(void)
+{
+    if (trace)
+        fprintf(trace, "# end %u asserts %u\n", sc_no, asserts_run);
+}
+
+/* 唯一推进入口：分发 + 记一行快照。所有场景都走这里。 */
+static keel_outcome step(keel_unit *u, keel_input in)
+{
+    keel_outcome o = keel_dispatch(u, in);
+    step_no++;
+    if (trace) {
+        fprintf(trace, "%u %u ev%u gen%u pay%d ->",
+                sc_no, step_no, (unsigned)in.ev, in.gen, in.payload);
+        out_i((int)u->st);
+        out_i((int)u->sub);
+        out_i((int)u->phase);
+        out_i((int)u->cause);
+        out_i((int)u->clear);
+        out_i((int)u->notify_code);
+        fprintf(trace, " refs=%u pend=%d ovr=%d gen=%u dec=%u not=%u",
+                u->refs, u->pending_start ? 1 : 0, u->stop_override ? 1 : 0,
+                u->attempt_gen, u->decided_at_gen, u->notified_gen);
+        fprintf(trace, " sat=%d pe=%d ge=%d af=%d dly=%d hx=%d xs=%d ck=%d",
+                u->satisfied ? 1 : 0, u->proc_exists ? 1 : 0,
+                u->group_empty ? 1 : 0, u->action_inflight ? 1 : 0,
+                u->delayed ? 1 : 0, u->has_exit_status ? 1 : 0,
+                u->exit_status, keel_check_code(u));
+        fprintf(trace, " oc=%d os=%d orj=%d otj=%d onw=%d ont=%d odc=%d\n",
+                o.changed ? 1 : 0, o.stale ? 1 : 0, o.reset_rejected ? 1 : 0,
+                o.stop_rejected ? 1 : 0, o.start_now ? 1 : 0,
+                (int)o.notify, o.decided_now ? 1 : 0);
+    }
+    return o;
+}
 
 static keel_input ev(keel_event e) { keel_input i = { e, 0, 0 }; return i; }
 static keel_input evp(keel_event e, int payload)
@@ -34,19 +94,19 @@ static void t_starting_stop_declined_then_exec_fail(void)
     keel_unit u; keel_unit_init(&u);
     keel_outcome o;
 
-    (void)keel_dispatch(&u, ev(KEEL_EV_START_REQ)); /* refs 0 -> 1：这里不关心返回值 */
+    (void)step(&u, ev(KEEL_EV_START_REQ)); /* refs 0 -> 1：这里不关心返回值 */
     CHECK(u.st == KEEL_STARTING);
     CHECK(u.attempt_gen == 1);
-    (void)keel_dispatch(&u, ev(KEEL_EV_START_REQ)); /* refs -> 2，别的引用还在 */
+    (void)step(&u, ev(KEEL_EV_START_REQ)); /* refs -> 2，别的引用还在 */
     CHECK(u.refs == 2);
 
-    o = keel_dispatch(&u, ev(KEEL_EV_STOP_REQ));
+    o = step(&u, ev(KEEL_EV_STOP_REQ));
     CHECK(o.stop_rejected);
     CHECK(u.st == KEEL_STARTING);
     CHECK(!u.stop_override);          /* 被拒的请求不算"已受理" */
     CHECK(u.refs == 2);
 
-    o = keel_dispatch(&u, ev(KEEL_EV_EXEC_FAILED));
+    o = step(&u, ev(KEEL_EV_EXEC_FAILED));
     CHECK(u.st == KEEL_FAILED);
     CHECK(u.sub == KEEL_SETTLED);
     CHECK(u.cause == KEEL_CAUSE_EXEC_FAILED); /* 不是 USER_STOP */
@@ -62,12 +122,12 @@ static void t_starting_stop_accepted_with_proc(void)
     keel_unit u; keel_unit_init(&u);
     keel_outcome o;
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
     CHECK(u.proc_exists);
     CHECK(u.attempt_gen == 1); /* 建进程不再递增 */
 
-    o = keel_dispatch(&u, ev(KEEL_EV_STOP_REQ));
+    o = step(&u, ev(KEEL_EV_STOP_REQ));
     CHECK(!o.stop_rejected);
     CHECK(u.stop_override);
     CHECK(u.st == KEEL_FAILED);
@@ -77,7 +137,7 @@ static void t_starting_stop_accepted_with_proc(void)
     CHECK(keel_check_code(&u) == 5);
 
     /* 收尸完成才算 settled；注意 stop_override 不改落点 */
-    keel_dispatch(&u, ev(KEEL_EV_PROCS_GONE));
+    step(&u, ev(KEEL_EV_PROCS_GONE));
     CHECK(u.sub == KEEL_SETTLED);
     CHECK(u.cause == KEEL_CAUSE_USER_STOP);
     CHECK(u.st == KEEL_FAILED);
@@ -87,8 +147,8 @@ static void t_starting_stop_accepted_with_proc(void)
 static void t_starting_stop_accepted_no_proc(void)
 {
     keel_unit u; keel_unit_init(&u);
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_STOP_REQ));
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_STOP_REQ));
     CHECK(u.st == KEEL_STOPPED);
     CHECK(u.cause == KEEL_CAUSE_USER_STOP);
     CHECK(u.clear == KEEL_CLEAR_OK);
@@ -101,25 +161,25 @@ static void t_normal_stop(void)
     keel_unit u; keel_unit_init(&u);
     keel_outcome o;
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
-    (void)keel_dispatch(&u, ev(KEEL_EV_READY));
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    (void)step(&u, ev(KEEL_EV_READY));
     CHECK(u.st == KEEL_RUNNING);
     CHECK(u.satisfied);
     CHECK(keel_check_code(&u) == 0);
 
-    o = keel_dispatch(&u, ev(KEEL_EV_STOP_REQ));
+    o = step(&u, ev(KEEL_EV_STOP_REQ));
     CHECK(u.st == KEEL_STOPPING);
     CHECK(u.cause == KEEL_CAUSE_USER_STOP);
     CHECK(o.notify == KEEL_NOTIFY_PLANNED_STOP); /* 翻转那一刻就发 */
 
     /* 清理期间的重复事件不得重发通知 */
-    o = keel_dispatch(&u, ev(KEEL_EV_STOP_REQ));
+    o = step(&u, ev(KEEL_EV_STOP_REQ));
     CHECK(o.notify == KEEL_NOTIFY_NONE);
-    o = keel_dispatch(&u, ev(KEEL_EV_DEPS_FAILED));
+    o = step(&u, ev(KEEL_EV_DEPS_FAILED));
     CHECK(o.notify == KEEL_NOTIFY_NONE);
 
-    o = keel_dispatch(&u, ev(KEEL_EV_PROCS_GONE));
+    o = step(&u, ev(KEEL_EV_PROCS_GONE));
     CHECK(u.st == KEEL_STOPPED);
     CHECK(u.clear == KEEL_CLEAR_OK);
     CHECK(u.cause == KEEL_CAUSE_USER_STOP); /* cause 仍是离开时的那个 */
@@ -132,18 +192,18 @@ static void t_self_failure(void)
     keel_unit u; keel_unit_init(&u);
     keel_outcome o;
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
-    keel_dispatch(&u, ev(KEEL_EV_READY));
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    step(&u, ev(KEEL_EV_READY));
 
-    o = keel_dispatch(&u, ev(KEEL_EV_PROC_EXIT_FAIL));
+    o = step(&u, ev(KEEL_EV_PROC_EXIT_FAIL));
     CHECK(u.st == KEEL_FAILED);
     CHECK(u.sub == KEEL_TERMINATING); /* 不清 STOPPING，直接进 FAILED */
     CHECK(u.cause == KEEL_CAUSE_EXIT_FAILURE);
     CHECK(o.notify == KEEL_NOTIFY_SELF_FAILURE);
     CHECK(keel_check_code(&u) == 5);
 
-    o = keel_dispatch(&u, ev(KEEL_EV_PROCS_GONE));
+    o = step(&u, ev(KEEL_EV_PROCS_GONE));
     CHECK(u.sub == KEEL_SETTLED);
     CHECK(o.decided_now);
     CHECK(keel_check_code(&u) == 3);
@@ -155,20 +215,20 @@ static void t_dependency_lost_timeout(void)
     keel_unit u; keel_unit_init(&u);
     keel_outcome o;
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
-    keel_dispatch(&u, ev(KEEL_EV_READY));
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    step(&u, ev(KEEL_EV_READY));
 
-    o = keel_dispatch(&u, ev(KEEL_EV_DEPS_FAILED));
+    o = step(&u, ev(KEEL_EV_DEPS_FAILED));
     CHECK(u.st == KEEL_STOPPING);
     CHECK(u.cause == KEEL_CAUSE_DEPENDENCY_LOST);
     CHECK(o.notify == KEEL_NOTIFY_DEPENDENCY_LOST);
 
-    (void)keel_dispatch(&u, ev(KEEL_EV_CLEANUP_TIMEOUT)); /* 只记事实，返回值无意义 */
+    (void)step(&u, ev(KEEL_EV_CLEANUP_TIMEOUT)); /* 只记事实，返回值无意义 */
     CHECK(u.stop_timed_out);
     CHECK(u.st == KEEL_STOPPING);
 
-    o = keel_dispatch(&u, ev(KEEL_EV_PROCS_GONE));
+    o = step(&u, ev(KEEL_EV_PROCS_GONE));
     CHECK(u.st == KEEL_FAILED);
     CHECK(u.sub == KEEL_SETTLED);
     CHECK(u.cause == KEEL_CAUSE_DEPENDENCY_LOST);
@@ -181,18 +241,18 @@ static void t_stopping_exception_keeps_cause(void)
 {
     keel_unit u; keel_unit_init(&u);
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
-    keel_dispatch(&u, ev(KEEL_EV_READY));
-    keel_dispatch(&u, ev(KEEL_EV_STOP_REQ));
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    step(&u, ev(KEEL_EV_READY));
+    step(&u, ev(KEEL_EV_STOP_REQ));
     CHECK(u.cause == KEEL_CAUSE_USER_STOP);
 
-    keel_dispatch(&u, ev(KEEL_EV_PROC_EXIT_SIG));
+    step(&u, ev(KEEL_EV_PROC_EXIT_SIG));
     CHECK(u.cause == KEEL_CAUSE_USER_STOP); /* 不改写 */
     CHECK(u.st == KEEL_STOPPING);           /* 也不转 FAILED */
     CHECK(u.has_exit_status);
 
-    keel_dispatch(&u, ev(KEEL_EV_PROCS_GONE));
+    step(&u, ev(KEEL_EV_PROCS_GONE));
     CHECK(u.st == KEEL_STOPPED);
     CHECK(u.cause == KEEL_CAUSE_USER_STOP);
 }
@@ -203,12 +263,12 @@ static void t_stop_failed(void)
     keel_unit u; keel_unit_init(&u);
     keel_outcome o;
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
-    keel_dispatch(&u, ev(KEEL_EV_READY));
-    (void)keel_dispatch(&u, ev(KEEL_EV_STOP_REQ));
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    step(&u, ev(KEEL_EV_READY));
+    (void)step(&u, ev(KEEL_EV_STOP_REQ));
 
-    o = keel_dispatch(&u, ev(KEEL_EV_CLEANUP_FAILED));
+    o = step(&u, ev(KEEL_EV_CLEANUP_FAILED));
     CHECK(u.st == KEEL_FAILED);
     CHECK(u.sub == KEEL_TERMINATING);
     CHECK(u.cause == KEEL_CAUSE_USER_STOP);
@@ -223,26 +283,26 @@ static void t_settle_twice(void)
     keel_unit u; keel_unit_init(&u);
     keel_outcome o1, o2, o3;
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
-    keel_dispatch(&u, ev(KEEL_EV_READY));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_EXIT_FAIL));
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    step(&u, ev(KEEL_EV_READY));
+    step(&u, ev(KEEL_EV_PROC_EXIT_FAIL));
     CHECK(u.sub == KEEL_TERMINATING);
 
     u.proc_exists = false;
     u.group_empty = true;
     u.action_inflight = false;
 
-    o1 = keel_dispatch(&u, ev(KEEL_EV_PROCS_GONE)); /* 回调先到 */
+    o1 = step(&u, ev(KEEL_EV_PROCS_GONE)); /* 回调先到 */
     CHECK(u.sub == KEEL_SETTLED);
     CHECK(o1.decided_now);
 
-    o2 = keel_dispatch(&u, ev(KEEL_EV_SCAN)); /* 扫描后到 */
+    o2 = step(&u, ev(KEEL_EV_SCAN)); /* 扫描后到 */
     CHECK(!o2.decided_now);
     CHECK(!o2.changed);
     CHECK(o2.notify == KEEL_NOTIFY_NONE);
 
-    o3 = keel_dispatch(&u, ev(KEEL_EV_SCAN));
+    o3 = step(&u, ev(KEEL_EV_SCAN));
     CHECK(!o3.decided_now);
 }
 
@@ -252,20 +312,20 @@ static void t_stale_generation(void)
     keel_unit u; keel_unit_init(&u);
     keel_outcome o;
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_START_REQ));
     CHECK(u.attempt_gen == 1);
-    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
-    keel_dispatch(&u, ev(KEEL_EV_READY));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    step(&u, ev(KEEL_EV_READY));
 
-    o = keel_dispatch(&u, evg(KEEL_EV_PROC_EXIT_FAIL, 0)); /* 无代际的内部事件仍受理 */
+    o = step(&u, evg(KEEL_EV_PROC_EXIT_FAIL, 0)); /* 无代际的内部事件仍受理 */
     CHECK(!o.stale);
 
     /* 造一个新代际，再送旧代际事件 */
     keel_unit v; keel_unit_init(&v);
-    keel_dispatch(&v, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&v, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&v, ev(KEEL_EV_STOP_REQ));
-    o = keel_dispatch(&v, evg(KEEL_EV_PROCS_GONE, v.attempt_gen + 1));
+    step(&v, ev(KEEL_EV_START_REQ));
+    step(&v, ev(KEEL_EV_START_REQ));
+    step(&v, ev(KEEL_EV_STOP_REQ));
+    o = step(&v, evg(KEEL_EV_PROCS_GONE, v.attempt_gen + 1));
     CHECK(o.stale);
     CHECK(!o.changed);
 }
@@ -276,24 +336,24 @@ static void t_pending_start_gate(void)
     keel_unit u; keel_unit_init(&u);
     keel_outcome o;
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
-    keel_dispatch(&u, ev(KEEL_EV_READY));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_EXIT_FAIL));
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    step(&u, ev(KEEL_EV_READY));
+    step(&u, ev(KEEL_EV_PROC_EXIT_FAIL));
     CHECK(u.sub == KEEL_TERMINATING);
 
-    o = keel_dispatch(&u, ev(KEEL_EV_START_REQ)); /* 清理期间排队 */
+    o = step(&u, ev(KEEL_EV_START_REQ)); /* 清理期间排队 */
     CHECK(u.pending_start);
     CHECK(u.st == KEEL_FAILED);      /* 不改本轮目标 */
     CHECK(u.sub == KEEL_TERMINATING);/* 也不提前推进子阶段 */
     CHECK(!o.start_now);
     unsigned gen_before = u.attempt_gen;
 
-    o = keel_dispatch(&u, ev(KEEL_EV_SCAN)); /* 未 settled：不兑现 */
+    o = step(&u, ev(KEEL_EV_SCAN)); /* 未 settled：不兑现 */
     CHECK(!o.start_now);
     CHECK(u.pending_start);
 
-    o = keel_dispatch(&u, ev(KEEL_EV_PROCS_GONE));
+    o = step(&u, ev(KEEL_EV_PROCS_GONE));
     CHECK(u.sub == KEEL_SETTLED);
     CHECK(o.start_now);              /* 门槛过了才兑现 */
     CHECK(u.st == KEEL_STARTING);
@@ -307,17 +367,17 @@ static void t_reset_gate(void)
     keel_unit u; keel_unit_init(&u);
     keel_outcome o;
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
-    keel_dispatch(&u, ev(KEEL_EV_READY));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_EXIT_FAIL));
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    step(&u, ev(KEEL_EV_READY));
+    step(&u, ev(KEEL_EV_PROC_EXIT_FAIL));
 
-    o = keel_dispatch(&u, ev(KEEL_EV_RESET));
+    o = step(&u, ev(KEEL_EV_RESET));
     CHECK(o.reset_rejected);
     CHECK(u.st == KEEL_FAILED);
 
-    keel_dispatch(&u, ev(KEEL_EV_PROCS_GONE));
-    o = keel_dispatch(&u, ev(KEEL_EV_RESET));
+    step(&u, ev(KEEL_EV_PROCS_GONE));
+    o = step(&u, ev(KEEL_EV_RESET));
     CHECK(!o.reset_rejected);
     CHECK(u.st == KEEL_STOPPED);
     CHECK(u.cause == KEEL_CAUSE_CLEARED);
@@ -332,8 +392,8 @@ static void t_no_auto_restart_after_start_failure(void)
     u.restart_allowed = true;
     u.budget_ok = true;
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_EXEC_FAILED));
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_EXEC_FAILED));
     CHECK(u.st == KEEL_FAILED);
     CHECK(u.sub == KEEL_SETTLED);
     CHECK(u.cause == KEEL_CAUSE_EXEC_FAILED);
@@ -343,16 +403,16 @@ static void t_no_auto_restart_after_start_failure(void)
 static void t_start_timeout_both(void)
 {
     keel_unit a; keel_unit_init(&a);
-    keel_dispatch(&a, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&a, ev(KEEL_EV_START_TIMEOUT));
+    step(&a, ev(KEEL_EV_START_REQ));
+    step(&a, ev(KEEL_EV_START_TIMEOUT));
     CHECK(a.st == KEEL_FAILED);
     CHECK(a.sub == KEEL_SETTLED);
     CHECK(a.cause == KEEL_CAUSE_START_TIMEOUT);
 
     keel_unit b; keel_unit_init(&b);
-    keel_dispatch(&b, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&b, ev(KEEL_EV_PROC_CREATED));
-    keel_dispatch(&b, ev(KEEL_EV_START_TIMEOUT));
+    step(&b, ev(KEEL_EV_START_REQ));
+    step(&b, ev(KEEL_EV_PROC_CREATED));
+    step(&b, ev(KEEL_EV_START_TIMEOUT));
     CHECK(b.st == KEEL_FAILED);
     CHECK(b.sub == KEEL_TERMINATING);
     CHECK(keel_check_code(&b) == 5);
@@ -388,15 +448,15 @@ static void t_failed_settled_start(void)
     keel_unit u; keel_unit_init(&u);
     keel_outcome o;
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
-    keel_dispatch(&u, ev(KEEL_EV_READY));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_EXIT_FAIL));
-    keel_dispatch(&u, ev(KEEL_EV_PROCS_GONE));
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    step(&u, ev(KEEL_EV_READY));
+    step(&u, ev(KEEL_EV_PROC_EXIT_FAIL));
+    step(&u, ev(KEEL_EV_PROCS_GONE));
     CHECK(u.sub == KEEL_SETTLED);
 
     unsigned gen_before = u.attempt_gen;
-    o = keel_dispatch(&u, ev(KEEL_EV_START_REQ));
+    o = step(&u, ev(KEEL_EV_START_REQ));
     CHECK(o.start_now);
     CHECK(u.st == KEEL_STARTING);
     CHECK(u.attempt_gen == gen_before + 1);
@@ -409,18 +469,18 @@ static void t_stopping_timeout_scan(void)
     keel_unit u; keel_unit_init(&u);
     keel_outcome o;
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
-    keel_dispatch(&u, ev(KEEL_EV_READY));
-    keel_dispatch(&u, ev(KEEL_EV_STOP_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_CLEANUP_TIMEOUT));
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    step(&u, ev(KEEL_EV_READY));
+    step(&u, ev(KEEL_EV_STOP_REQ));
+    step(&u, ev(KEEL_EV_CLEANUP_TIMEOUT));
     CHECK(u.stop_timed_out);
 
     /* 资源事实由扫描看到：进程没了、组空了、无在途动作 */
     u.proc_exists = false;
     u.group_empty = true;
     u.action_inflight = false;
-    o = keel_dispatch(&u, ev(KEEL_EV_SCAN));
+    o = step(&u, ev(KEEL_EV_SCAN));
     CHECK(o.changed);
     CHECK(u.st == KEEL_FAILED);
     CHECK(u.sub == KEEL_SETTLED);
@@ -432,20 +492,20 @@ static void t_stopping_timeout_scan(void)
 static void t_stopping_exit_evidence(void)
 {
     keel_unit a; keel_unit_init(&a);
-    keel_dispatch(&a, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&a, ev(KEEL_EV_PROC_CREATED));
-    keel_dispatch(&a, ev(KEEL_EV_READY));
-    keel_dispatch(&a, ev(KEEL_EV_STOP_REQ));
-    keel_dispatch(&a, evp(KEEL_EV_PROC_EXIT_FAIL, 3));
+    step(&a, ev(KEEL_EV_START_REQ));
+    step(&a, ev(KEEL_EV_PROC_CREATED));
+    step(&a, ev(KEEL_EV_READY));
+    step(&a, ev(KEEL_EV_STOP_REQ));
+    step(&a, evp(KEEL_EV_PROC_EXIT_FAIL, 3));
     CHECK(a.has_exit_status);
     CHECK(a.exit_status == (3 << 8));
 
     keel_unit b; keel_unit_init(&b);
-    keel_dispatch(&b, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&b, ev(KEEL_EV_PROC_CREATED));
-    keel_dispatch(&b, ev(KEEL_EV_READY));
-    keel_dispatch(&b, ev(KEEL_EV_STOP_REQ));
-    keel_dispatch(&b, evp(KEEL_EV_PROC_EXIT_SIG, 9));
+    step(&b, ev(KEEL_EV_START_REQ));
+    step(&b, ev(KEEL_EV_PROC_CREATED));
+    step(&b, ev(KEEL_EV_READY));
+    step(&b, ev(KEEL_EV_STOP_REQ));
+    step(&b, evp(KEEL_EV_PROC_EXIT_SIG, 9));
     CHECK(b.has_exit_status);
     CHECK(b.exit_status == 9);
     CHECK(b.cause == KEEL_CAUSE_USER_STOP); /* 证据改了，cause 没改 */
@@ -456,45 +516,66 @@ static void t_decide_binds_generation(void)
 {
     keel_unit u; keel_unit_init(&u);
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
-    keel_dispatch(&u, ev(KEEL_EV_READY));
-    keel_dispatch(&u, ev(KEEL_EV_PROC_EXIT_FAIL));
-    keel_dispatch(&u, ev(KEEL_EV_PROCS_GONE));
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    step(&u, ev(KEEL_EV_READY));
+    step(&u, ev(KEEL_EV_PROC_EXIT_FAIL));
+    step(&u, ev(KEEL_EV_PROCS_GONE));
     CHECK(u.decided_at_gen == u.attempt_gen);
     unsigned settled_gen = u.attempt_gen;
 
-    keel_dispatch(&u, ev(KEEL_EV_START_REQ)); /* 开门，新一轮 */
+    step(&u, ev(KEEL_EV_START_REQ)); /* 开门，新一轮 */
     CHECK(u.attempt_gen == settled_gen + 1);
     CHECK(u.decided_at_gen != u.attempt_gen); /* 旧代际的决算不能覆盖新一轮 */
 }
 
 int main(void)
 {
-    t_starting_stop_declined_then_exec_fail();
-    t_starting_stop_accepted_with_proc();
-    t_starting_stop_accepted_no_proc();
-    t_normal_stop();
-    t_self_failure();
-    t_dependency_lost_timeout();
-    t_stopping_exception_keeps_cause();
-    t_stop_failed();
-    t_settle_twice();
-    t_stale_generation();
-    t_pending_start_gate();
-    t_reset_gate();
-    t_no_auto_restart_after_start_failure();
-    t_start_timeout_both();
-    t_settled_predicate();
-    t_failed_settled_start();
-    t_stopping_timeout_scan();
-    t_stopping_exit_evidence();
-    t_decide_binds_generation();
+    const char *path = getenv("KEEL_TRACE");
+    if (path && path[0]) {
+        trace = fopen(path, "w");
+        if (!trace) {
+            printf("cannot open trace file: %s\n", path);
+            return 2;
+        }
+    }
 
+#define RUN(name)                                                            \
+    do {                                                                     \
+        scenario_begin(#name, ++sc_total);                                   \
+        name();                                                              \
+        scenario_end();                                                      \
+    } while (0)
+
+    unsigned sc_total = 0;
+    RUN(t_starting_stop_declined_then_exec_fail);
+    RUN(t_starting_stop_accepted_with_proc);
+    RUN(t_starting_stop_accepted_no_proc);
+    RUN(t_normal_stop);
+    RUN(t_self_failure);
+    RUN(t_dependency_lost_timeout);
+    RUN(t_stopping_exception_keeps_cause);
+    RUN(t_stop_failed);
+    RUN(t_settle_twice);
+    RUN(t_stale_generation);
+    RUN(t_pending_start_gate);
+    RUN(t_reset_gate);
+    RUN(t_no_auto_restart_after_start_failure);
+    RUN(t_start_timeout_both);
+    RUN(t_settled_predicate);
+    RUN(t_failed_settled_start);
+    RUN(t_stopping_timeout_scan);
+    RUN(t_stopping_exit_evidence);
+    RUN(t_decide_binds_generation);
+
+    if (trace) {
+        fprintf(trace, "# scenarios %u\n", sc_total);
+        fclose(trace);
+    }
     if (fails) {
         printf("lifecycle: %d check(s) failed\n", fails);
         return 1;
     }
-    printf("lifecycle: all checks passed (19 scenarios)\n");
+    printf("lifecycle: all checks passed (%u scenarios)\n", sc_total);
     return 0;
 }

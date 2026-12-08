@@ -28,6 +28,11 @@
 | 一次性决算标志 | `decided_at_gen = attempt_gen`，与 `SETTLED` 跃迁同一提交点写入 | 收敛 |
 | `stop_override` | 已受理的停止请求事实；不改 `cause` / 通知码 / 落点 | 停止请求受理时 |
 
+## 2.1 后续裁定（已并入矩阵，不改代码）
+
+- **禁止启动失败自动重启**：`EXEC_FAILED` / `START_FAILED` / `START_TIMEOUT` 与"从未进过 `RUNNING` 的退出"一律不进 `WAIT_RESTART`，重启预算只覆盖进入 `RUNNING` 之后的运行期故障（`STATE-MATRIX.md` 注 A 的裁定段）。M1 代码本来就按 `FAILED.md` 2.4 实现，本次只统一文档。
+- **人工接管只写约束不实现**：见 `docs/TAKEOVER.md`（残留归旧 `attempt`、旧 `attempt` 未 `is_settled()` 不许新实例、重启默认禁止且 `reset --force` 一律拒绝、代际隔离 ≠ 资源隔离）。
+
 ## 3. 冻结的状态转换矩阵
 
 以 `docs/STATE-MATRIX.md` 为唯一矩阵。`STARTING` / `STOPPING` / `FAILED` 三个异步交错区已补四条竞争场景，本轮不再新增格子。

@@ -88,9 +88,11 @@ refs 变化  →  desired_state 与当前一致  →  无状态转换，仅审�
 
 ## 5. 注解（每个注都是一条契约）
 
-**注 A：`STARTING` 期间进程退出**。只要本轮曾创建过被跟踪进程，进程退出就一律进 `FAILED(TERMINATING)`，由它在内部收尾；**不得**因为主进程退出了就认为"已经停干净"，也不得凭此直接进 `WAIT_RESTART`。`PROCS_GONE`（子阶段转 `SETTLED`）之后才按注 E 决定：有重启余量→`STARTING(WAIT_RESTART)`；耗尽→停在 `FAILED(RESTART_EXHAUSTED, SETTLED)`。只有"从未创建任何进程"的 `EXEC_FAILED` / `START_FAILED` / `START_TIMEOUT`，才允许按 `STATE.md` 4.1 跳过 `STOPPING`，直接落 `FAILED(*, SETTLED)`。
+**注 A：`STARTING` 期间进程退出 / 启动类失败**。只要本轮曾创建过被跟踪进程，进程退出就一律进 `FAILED(TERMINATING)`，由它在内部收尾；**不得**因为主进程退出了就认为"已经停干净"，也不得凭此直接进 `WAIT_RESTART`。`PROCS_GONE`（子阶段转 `SETTLED`）之后按注 E 决定：有重启余量且**本轮曾经进过 `RUNNING`** → `STARTING(WAIT_RESTART)`；耗尽或从未进过 `RUNNING` → 停在 `FAILED(RESTART_EXHAUSTED, SETTLED)`。只有"从未创建任何进程"的 `EXEC_FAILED` / `START_FAILED` / `START_TIMEOUT`，才允许按 `STATE.md` 4.1 跳过 `STOPPING`，直接落 `FAILED(*, SETTLED)`。
 
-**注 B：`RUNNING` 期间进程退出**。所有真实退出（正常、非零、信号）都先落 `FAILED(TERMINATING)`（清理与确认动作在 `FAILED` 内部完成，**不退回 `STOPPING`**）。`SETTLED` 之后按类型与退出结果定案：`process` 正常退出且非长驻→有重启余量 `STARTING(WAIT_RESTART)`，否则 `STOPPED(EXIT_SUCCESS)`；异常退出→有重启余量 `STARTING(WAIT_RESTART)`，耗尽则 `FAILED(RESTART_EXHAUSTED, SETTLED)`；`oneshot` 成功→`STOPPED(EXIT_SUCCESS)`（`remain-after-exit` 只影响 `satisfied`）。重启延时期间保持 `STARTING(WAIT_RESTART)`。
+**裁定（禁止启动失败自动重启）**：`STARTING` 期间的启动动作失败——`EXEC_FAILED`、`START_FAILED`、`START_TIMEOUT`，以及"第一次拉起就退了"这类从未进过 `RUNNING` 的退出——**一律不进 `WAIT_RESTART`**，不管重启预算还剩多少。重启预算只适用于**已经成功进入 `RUNNING` 之后**的运行期故障。理由是启动失败意味着服务尚未证明自己能建起一个可用的运行实例，自动重试只会把配置错、权限错、可执行文件缺失这类确定性故障变成反复重试，掩盖真正的失败原因。要再试只能走人工 `START_REQ`（`FAILED(SETTLED)` 开门）或 `reset`。
+
+**注 B：`RUNNING` 期间进程退出**。所有真实退出（正常、非零、信号）都先落 `FAILED(TERMINATING)`（清理与确认动作在 `FAILED` 内部完成，**不退回 `STOPPING`**）。`SETTLED` 之后按类型与退出结果定案：`process` 正常退出且非长驻→有重启余量 `STARTING(WAIT_RESTART)`，否则 `STOPPED(EXIT_SUCCESS)`；异常退出→有重启余量 `STARTING(WAIT_RESTART)`，耗尽则 `FAILED(RESTART_EXHAUSTED, SETTLED)`；`oneshot` 成功→`STOPPED(EXIT_SUCCESS)`（`remain-after-exit` 只影响 `satisfied`）。重启延时期间保持 `STARTING(WAIT_RESTART)`。**重启预算的适用范围受注 A 的裁定约束：只有从 `RUNNING` 掉下来的实例才有资格进 `WAIT_RESTART`。**
 
 **注 C：`FAILED` 期间进程退出 / `STOPPING` 期间进程退出**。都只是中间事实，不产生终态变化：`STOPPING` 由注 E 判定出口；`FAILED` 只推进子阶段（`is_settled()` 为真→`SETTLED`）。
 
@@ -136,7 +138,9 @@ refs 变化  →  desired_state 与当前一致  →  无状态转换，仅审�
 
 **注 L：`pending_start` 与"清理目标"隔离**。收到 `START_REQ` 时，管理器**只做两件事**：入账引用、把 `pending_start` 置位。**禁止**：把本轮 `desired_state` 改成 `STARTED`、取消或缩短正在进行的终止/回收、恢复旧实例、提前创建新实例。当前轮清理与下一轮请求必须分账，否则"start 一下就把清理停掉"会直接造出"上一轮残留与下一轮并存"（M1 的 P0）。
 
-**注 M：`attempt_gen` 的递增点**。只在真正开新一轮实例时递增：进 `WAIT_DEPS`、进 `WAIT_RESTART`。**收请求不增、清理超时不增、子阶段转 `SETTLED` 不增。** 迟到的旧尝试事件一律按 `attempt_gen` 丢弃。
+**注 M：`attempt_gen` 的递增点**。它是**轮次身份**，不是"进程 id"：进 `WAIT_DEPS`、进 `WAIT_RESTART` 时递增。**收请求不增、清理超时不增、子阶段转 `SETTLED` 不增。** 迟到的旧尝试事件一律按 `attempt_gen` 丢弃。
+
+**注 O：代际隔离不等于资源隔离**。`attempt_gen` 只能挡住旧事件污染新一轮状态，不能让旧进程凭空消失。旧 `attempt` 的残留进程仍归旧 `attempt` 所有；看不到它、丢光它的事件，都不构成"新实例可以安全启动"的证据。这条是人工接管语义的地基（见 `docs/TAKEOVER.md`）。
 
 **注 N：依赖失效与"怎么结束"是两个维度**。`DEPENDENCY_LOST` 说明"服务失去了可用条件"，**不是自身失败**，所以它的第一跳是 `STOPPING`（`cause=DEPENDENCY_LOST`），落点由 `clear_result` 决定：`OK → STOPPED`、`TIMEOUT → FAILED(STOP_TIMEOUT, SETTLED)`、`FAILED → FAILED(STOP_FAILED, TERMINATING)`。**禁止**把 `DEPENDENCY_LOST` 直接写成 `FAILED`——那是把"为什么退出"编码成"怎么结束"（`FAILED.md` 2.1）。`F(term)`/`F(settled)` 期间收到 `DEPS_FAILED` 一律无转换（已有的失败定案不被改写），只加法记账。
 

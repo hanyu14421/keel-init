@@ -6,7 +6,8 @@
 
 - **设计冻结**：`docs/` 五份文档（`STATE.md` / `FAILED.md` / `STATE-MATRIX.md` / `LANDING.md` / `PRINCIPLES.md`），冻结清单见 `docs/FREEZE.md`。
 - **M1 五态核心**：`src/keel_lifecycle.c` + `src/keel_lifecycle.h`。纯状态机：给一个单元和一个事件，算出新状态与副作用标记。**不 fork、不 kill、不碰文件描述符、不接 PID 1**。
-- **测试**：`tests/lifecycle_test.c`，15 个确定性场景，事件由测试脚本喂进去，不 sleep、不看时序。
+- **测试**：`tests/lifecycle_test.c`，19 个确定性场景，事件由测试脚本喂进去，不 sleep、不看时序。
+- **人工接管**：只有约束、没有实现，见 `docs/TAKEOVER.md`。
 
 **还没做的**：真实进程与进程组管理、信号与收尸、cgroup 排空、socket / timer 激活、依赖图传播、`keel-ctl` CLI、以及作为 PID 1 的关机流程。
 
@@ -17,15 +18,19 @@ sh scripts/build_strict.sh     # 零警告门槛：干净重建 + 告警数必�
 sh scripts/check_lines.sh      # 任何源文件 ≤ 700 行
 ```
 
-构建只有一条路径：**C18 + meson**，目标静态链接。换 libc 就换 `CC`（gcc / musl-gcc / alpine 的 cc），构建定义不改；CI 的 `musl` job 就是这么跑的。
+构建只有一条路径：**meson + 单标准 C23**（编译器只认旧名 `c2x` 时退用它，兼容宏在 `include/keel/c_compat.h`），静态优先：`STATIC=1 sh scripts/build_strict.sh`。换 libc 就换 `CC`（gcc / musl-gcc / alpine 的 cc），构建定义不改。
+
+档位由编译器能力决定，所以"在 gcc 11 上编过"不等于"正式 C23 档位已经验过"——后者只能看 gcc 14+ / clang 那几组 CI 的输出。本地只有 gcc 11.4，clang / musl / 发行版矩阵都在远端 CI，证据按 commit 追溯（见 `docs/PORTABILITY.md` 末节）。
 
 ## 目录
 
 ```
 docs/     设计文档（唯一语义来源；冲突时以 FAILED.md 与 STATE.md 为准）
+          FREEZE.md 冻结清单 / STATE-MATRIX.md 转换矩阵 / TAKEOVER.md 人工接管约束
+          PORTABILITY.md 可移植性与证据追溯 / PRINCIPLES.md 原则
 src/      keel_lifecycle.h/.c   M1 五态核心
-tests/    lifecycle_test.c      确定性事件驱动测试（15 个场景）
-scripts/  check_lines.sh        行数上限检查
+tests/    lifecycle_test.c      确定性事件驱动测试（19 个场景）
+scripts/  check_lines.sh        行数上限检查 / build_strict.sh 零警告门槛
 ```
 
 ## 一条硬规矩

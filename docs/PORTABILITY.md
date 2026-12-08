@@ -29,3 +29,12 @@
 ## 与设计的关系
 
 这不是新的设计层：状态机、`is_settled()`、通知码、落点规则与 libc 无关。可移植性只约束**实现层的用词**：能用标准接口就用标准接口，用不了就写清代价。
+
+## 证据追溯（本地不可复现时靠这个）
+
+本地这台机器只有 gcc 11.4（只认 `c2x`），没有 clang、没有 docker、没有 `musl-gcc`。所以：
+
+- **本地只能验** gcc 11.4 的兼容档编译路径，以及纯逻辑测试。
+- **clang / musl / 各发行版的结果**只能来自远端 CI，本地复现不了，不声称本地跑过。
+- CI 每个 job 都上传 artifact，按 commit 可追溯：`strict-<compiler>-<arch>`（含 `build/strict.log` 与 `build/meson-logs/`，日志里记了编译器版本、Meson 版本、`C standard`、`warnings` 计数、测试 `Ok/Fail`）、`distro-<distro>-<arch>`（含 `environment.txt`、`install.log`、每个编译器 debug 与 release 的 `strict.log`）。
+- 发布说明里写结论时，必须带上这些证据的 commit 与 run id；没有证据就不写"已验证"。

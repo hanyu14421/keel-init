@@ -314,3 +314,13 @@ CI 增加一步：测试进程设 `KEEL_TRACE=<tmp>` 时导出 trace 并与 gold
 `strict` 矩阵每个 job 都跑 `build_strict.sh`（其中 `meson test` 已含 `prop` 用例）；
 覆盖率只在 `gcc-13 / x86_64` 一个 job 上跑（`gcov` 只随 gcc），步骤名
 `Coverage report (gcc only, gcov)`。
+
+### 13.6 口径：测试通过 ≠ 状态机已充分验证
+
+S4 的产出要被如实读成两句话，不能混成一句：
+
+- **已做的**：43 个确定性场景逐字节比对、每步 I1–I14、三颗固定种子的 200 步随机流、五条跨帧性质、一次性覆盖率采集。
+- **没做的**：86.21% 行覆盖 / 79.46% 分支覆盖 明确说明还有未覆盖空间（未导出清单）；随机流只覆盖进程内状态机（不 fork/kill/碰 fd），事件空间里的 `SHUTDOWN`、`refs>1` 多来源、`START_REQ(timer)` 来源表达都没有被它触达；覆盖率与属性测试都不能替代对资源生命周期（真实进程组、信号、cgroup 排空）的验证。
+
+`scripts/coverage.sh` 的两个前提也在此记录：独立构建目录 `build-cov`（不污染 `build/`，不进 git），`lifecycle_test` / `invariants_test` / `prop_test` 三个可执行都参与采集；
+`build-cov` 下若 gcov 无汇总行，脚本 exit 1，不留空报告。

@@ -38,14 +38,24 @@ if get_option('static_link')
 endif
 
 inc = [include_directories('src'), include_directories('include')]
+test_inc = [inc, include_directories('tests/lifecycle')]
 
 core = static_library('keel_lifecycle',
   'src/keel_lifecycle.c',
   include_directories : inc)
 
+# 一个可执行，源文件按职责拆开：harness（基础设施）+ 六个场景文件 + 注册入口。
+# 拆分是为可读性，不是拆成多个二进制；meson test 仍是一条用例。
 lifecycle_test = executable('lifecycle_test',
-  'tests/lifecycle_test.c',
-  include_directories : inc,
+  'tests/lifecycle/test_main.c',
+  'tests/lifecycle/harness.c',
+  'tests/lifecycle/test_start.c',
+  'tests/lifecycle/test_stop.c',
+  'tests/lifecycle/test_failure.c',
+  'tests/lifecycle/test_restart.c',
+  'tests/lifecycle/test_events.c',
+  'tests/lifecycle/test_takeover.c',
+  include_directories : test_inc,
   link_with : core)
 
 compat_test = executable('compat_test',

@@ -41,6 +41,8 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 
 ## 3. 矩阵
 
+**`FAILED` 列是视图列**：内部 `state` 恒为 `STOPPED`，只是 `reason ∈ FAILURE_SET`（`STATE.md` 第 1 节）。所以本表里所有 `→STOPPED(x)` 且 `x` 属失败类的地方，对外显示为 `FAILED`；`FAILED` 列描述的是"视图为 FAILED 时收到该事件怎么办"。
+
 | 事件 | STOPPED | STARTING | RUNNING | STOPPING | FAILED |
 |---|---|---|---|---|---|
 | `START_REQ` | →`STARTING(WAIT_DEPS)`，`attempt_gen++`；`pin_stop` 为真时 R（`PINNEDSTOPPED`），除非带 `--unpin` | 无转换（幂等，审计） | 无转换（幂等） | 记 `pending_start`，停干净再起；`pin_stop` 为真时 R | →`STARTING`，`attempt_gen++`（timer 来源见注 D） |
@@ -52,11 +54,11 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 | `DEPS_READY` | R | 无主状态变化，`phase→EXEC`/`WAIT_CONSOLE` | R | R | R |
 | `DEPS_FAILED` | R | 无进程→`STOPPED(DEPENDENCY_LOST)`；有进程→`STOPPING(DEPENDENCY_LOST)` | →`STOPPING(DEPENDENCY_LOST)` | 无转换 | R |
 | `EXEC_STARTED` | R | `phase→WAIT_READY`（非就绪型直接 `RUNNING`） | R | R | R |
-| `EXEC_FAILED` | R | →`FAILED(EXEC_FAILED)` | R | R | R |
+| `EXEC_FAILED` | R | →`STOPPED(EXEC_FAILED)`（视图 FAILED） | R | R | R |
 | `READY` | R | →`RUNNING`，`milestone=true` | 无转换 | R | R |
 | `PROC_EXIT_OK` | R | 注 A | 注 B | 注 C | R |
 | `PROC_EXIT_FAIL` | R | 注 A | 注 B | 注 C | R |
-| `START_TIMEOUT` | R | 无进程→`FAILED(START_TIMEOUT)`；有进程→`STOPPING` | R | R | R |
+| `START_TIMEOUT` | R | 无进程→`STOPPED(START_TIMEOUT)`（视图 FAILED）；有进程→`STOPPING` | R | R | R |
 | `RESTART_DELAY_ELAPSED` | R | `phase→WAIT_DEPS`（沿用进入 `WAIT_RESTART` 时已分配的 `attempt_gen`） | R | R | R |
 | `PROCS_GONE` | R | R | R | 注 E | R |
 | `STOP_TIMEOUT` | R | R | R | **不落终态**：记 `stop_timed_out=true`；进程仍在→置 `quarantined`；进程已空→等 `PROCS_GONE` | R |
@@ -68,9 +70,9 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 
 ## 4. 注解（每个注都是一条契约）
 
-**注 A：`STARTING` 期间进程退出**（启动中半路死掉）。只要本轮曾创建过被跟踪进程，进程退出都先进入 `STOPPING`，等待 `PROCS_GONE`；不得仅凭主进程退出就直接进入 `WAIT_RESTART` 或 `FAILED`。`PROCS_GONE` 后，有重启余量则进入 `STARTING(WAIT_RESTART)`；耗尽则落 `FAILED(RESTART_EXHAUSTED)`。只有 exec 从未成功、从未创建任何进程的 `EXEC_FAILED`，才允许按 `STATE.md` 4.1 直接从 `STARTING` 进入 `FAILED`。真实退出状态按 4.8 记录。
+**注 A：`STARTING` 期间进程退出**（启动中半路死掉）。只要本轮曾创建过被跟踪进程，进程退出都先进入 `STOPPING`，等待 `PROCS_GONE`；不得仅凭主进程退出就直接进入 `WAIT_RESTART` 或 `FAILED`。`PROCS_GONE` 后，有重启余量则进入 `STARTING(WAIT_RESTART)`；耗尽则落 `STOPPED(RESTART_EXHAUSTED)`（视图 FAILED）。只有 exec 从未成功、从未创建任何进程的 `EXEC_FAILED`，才允许按 `STATE.md` 4.1 直接从 `STARTING` 进入 `STOPPED`（视图 FAILED）。真实退出状态按 4.8 记录。
 
-**注 B：`RUNNING` 期间进程退出**。所有真实进程退出（正常、非零或信号）都先进入 `STOPPING`，等待单元名下全部进程消失并收到 `PROCS_GONE`；不得由主进程退出直接跳到 `STARTING` 或 `STOPPED`。`PROCS_GONE` 后再按类型与退出结果决定落点：`process` 型正常退出 0 且非长驻 → 有重启余量则 `STARTING(WAIT_RESTART)`，否则 `STOPPED(EXIT_SUCCESS)`；异常退出 → 有重启余量则 `STARTING(WAIT_RESTART)`，耗尽则 `FAILED(RESTART_EXHAUSTED)`；`oneshot` 成功退出 → `STOPPED(EXIT_SUCCESS)`（`remain-after-exit` 只影响 `satisfied`，不影响状态落点）。重启延时期间保持 `STARTING(WAIT_RESTART)`。这里的 `STOPPING` 是清理/确认进程集合归空阶段，不要求管理器对已经退出的主进程再次发送信号。
+**注 B：`RUNNING` 期间进程退出**。所有真实进程退出（正常、非零或信号）都先进入 `STOPPING`，等待单元名下全部进程消失并收到 `PROCS_GONE`；不得由主进程退出直接跳到 `STARTING` 或 `STOPPED`。`PROCS_GONE` 后再按类型与退出结果决定落点：`process` 型正常退出 0 且非长驻 → 有重启余量则 `STARTING(WAIT_RESTART)`，否则 `STOPPED(EXIT_SUCCESS)`；异常退出 → 有重启余量则 `STARTING(WAIT_RESTART)`，耗尽则 `STOPPED(RESTART_EXHAUSTED)`（视图 FAILED）；`oneshot` 成功退出 → `STOPPED(EXIT_SUCCESS)`（`remain-after-exit` 只影响 `satisfied`，不影响状态落点）。重启延时期间保持 `STARTING(WAIT_RESTART)`。这里的 `STOPPING` 是清理/确认进程集合归空阶段，不要求管理器对已经退出的主进程再次发送信号。
 
 **注 C：`STOPPING` 期间进程退出**。这只是停止过程中的中间事实，不产生终态；终态仍由 `PROCS_GONE`（注 E）判定。
 
@@ -78,8 +80,8 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 
 **注 E：`PROCS_GONE` 是 `STOPPING` 的唯一出口，且优先级必须定死**。`pending_start` 是 STOPPING 期间收到的新启动意图记录，不是额外引用；对应来源的引用已在 `START_REQ` 接收时按第 1 节入账。四件事按顺序判，前一件成立就**不再看后一件**：
 
-1. **`stop_timed_out == true`** → 先落 `FAILED(STOP_TIMEOUT)`、清除 `quarantined`（这一步只记录事实，不做重启决策）；随后按 `desired_state` 重算：
-   - `refs == 0` → 停在 `FAILED(STOP_TIMEOUT)`；
+1. **`stop_timed_out == true`** → 先落 `STOPPED(STOP_TIMEOUT)`（视图 `FAILED`）、清除 `quarantined`（这一步只记录事实，不做重启决策）；随后按 `desired_state` 重算：
+   - `refs == 0` → 停在 `STOPPED(STOP_TIMEOUT)`（视图 `FAILED`）；
    - `refs > 0`（含停止期间受理的启动意图）→ 在**同一条 `PROCS_GONE` 处理的尾部**立即转 `STARTING(WAIT_DEPS)`（`attempt_gen++`，`reason` 保留 `STOP_TIMEOUT` 作为本轮历史成因）。
 
    **`pending_start` 不作废**：停止超时不是"把你的请求扔掉"，是"延后受理"。隔离期间（`quarantined`）启动请求一律拒收（`STATE.md` 4.4），所以能被保留的意图只产生于隔离之前；兑现时刻严格晚于 `PROCS_GONE`。"旧实例没消失就不许起第二份"与"请求不许无声消失"因此同时成立，两件事分别由"拒收隔离期请求"和"保留已受理引用"保证。**禁止**为了"看起来干净"在这里把引用一并作废——那会让一次被延后的用户启动变成无声丢失。
@@ -130,7 +132,7 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 | `part-of` 之后用户 `start` | 回 `PINNEDSTOPPED`，先 `start --unpin` 或 `unpin` 才能跑；`part-of` 不是永久禁令 |
 | `INTERNAL` 持有者释放后 `sum→0` | 经 `INTERNAL_RELEASE` 转 `STOPPING`；在 `STARTING` 阶段则取消启动落 `STOPPED` |
 | 关机时某单元仍被依赖，或它配了 `refuse-manual-stop` | `MANAGER_SHUTDOWN` 照常停止、不被挡，审计写明"关机无视为其所需的引用" |
-| 停止超时且 `pending_start` 存在 | 先落 `FAILED(STOP_TIMEOUT)`，**同一条 `PROCS_GONE` 尾部**转 `STARTING(WAIT_DEPS)`；引用不作废、请求不丢失、旧实例已消失之后才启动 |
+| 停止超时且 `pending_start` 存在 | 先落 `STOPPED(STOP_TIMEOUT)`（视图 `FAILED`），**同一条 `PROCS_GONE` 尾部**转 `STARTING(WAIT_DEPS)`；引用不作废、请求不丢失、旧实例已消失之后才启动 |
 | 隔离期间用户 `start` | 拒收（`R`）：不入账引用、不写 `pending_start`，只记拒绝审计；隔离消除后必须重新发起 |
 
 ## 6. 由本矩阵直接导出的强制测试项
@@ -146,7 +148,7 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 | timer 触发后服务到达 `RUNNING` | **不许**出现"启动完成即被停"的抖动（10.3 的核心断言） |
 | socket 激活的常驻服务 `RUNNING` 时 `stop` | 必须真的停下（10.6），不许因 `socket_refs` 非空而拒绝 |
 | 上述服务停下后再来一次连接 | 重新拉起，且 `stop_override` 已清除 |
-| 停止超时且 `pending_start` 存在 | 先落 `FAILED(STOP_TIMEOUT)`，同一条 `PROCS_GONE` 尾部转 `STARTING(WAIT_DEPS)`；`pending_start` **不作废**、引用不丢失、且新实例的创建晚于旧进程集合归空 |
+| 停止超时且 `pending_start` 存在 | 先落 `STOPPED(STOP_TIMEOUT)`（视图 `FAILED`），同一条 `PROCS_GONE` 尾部转 `STARTING(WAIT_DEPS)`；`pending_start` **不作废**、引用不丢失、且新实例的创建晚于旧进程集合归空 |
 | `part-of` 父级停止，子单元仍有 `MANUAL` / `ACTIVATION` | 子真停且**不自己爬回来**；`ACTIVATION` 解不开 `pin_stop` |
 | `part-of` 之后用户 `start` | 回 `PINNEDSTOPPED`；`start --unpin` 后能跑，且 `pin_src` 已清 |
 | `INTERNAL_RELEASE` 后 `sum→0` | 转 `STOPPING`；`STARTING` 阶段则取消启动落 `STOPPED`；重复释放不把计数减成负数 |

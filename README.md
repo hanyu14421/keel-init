@@ -1,6 +1,9 @@
 # keel-init
 
-容器里的服务管理器（目标是 PID 1）。骨架照 dinit，只补它的留白：可观察性、时间维度、资源边界、关机语义、timer 与 socket 激活。**明确不做 systemd 的沙箱族**（namespace / seccomp / capability / `NoNewPrivileges`）。
+一个**能管理真实服务、能独立运行、也能在 QEMU 中作为 Linux PID 1 启动和关机**的服务管理器。
+骨架照 dinit，只补它的留白：可观察性、时间维度、资源边界、关机语义、timer 与 socket 激活。**明确不做 systemd 的沙箱族**（namespace / seccomp / capability / `NoNewPrivileges`）。
+
+PID 1 与服务管理能力**一起做**，不排成“先做进程管理器、之后再改造”。PID 1 是**运行模式**，不是多加一个 `--pid1` 参数；路线与阶段判据见 `docs/PID1-ROADMAP.md`（草案）。
 
 ## 现在到哪一步
 
@@ -13,7 +16,16 @@
 - **覆盖台账**：`docs/TEST-MATRIX.md`（138 格，一行一格），由 `scripts/matrix_ledger.py` 从矩阵与场景标注生成，CI 校验是否同步。
 - **人工接管**：只有约束、没有实现，见 `docs/TAKEOVER.md`。
 
-**还没做的**：进程组与整域管理、逃逸后代清理、资源归属判定、cgroup v2 / pidfd / subreaper 的任何实现（三者只做了能力比较，后端未选定）、socket / timer 激活、依赖图传播、`keel-ctl` CLI、以及作为 PID 1 的关机流程。`docs/R1-C-CAPABILITY-COMPARISON.md` 的 T-1/T-2 仍是待实测项，§5 八问未裁定。
+**还没做的**（对应 `docs/PID1-ROADMAP.md` 的五个阶段，均未开始）：
+
+- 阶段 1 核心运行时：事件循环、信号接收、真实事件源接进 `keel_dispatch`、单元级错误隔离。
+- 阶段 2 完整服务生命周期：进程组与多次 attempt、重启策略、socket / timer 激活。
+- 阶段 3 资源树：cgroup v2 / pidfd / subreaper 的任何实现（目前只有能力比较，后端未选定）。
+- 阶段 4 PID 1 能力：特殊信号、孤儿接管、全局收尸、启动环境初始化、关机与最终清理。
+- 阶段 5 QEMU 整机验收。
+
+另有 `keel-ctl` CLI、依赖图传播未做。`docs/R1-C-CAPABILITY-COMPARISON.md` 的 T-1/T-2 仍是待实测项，
+`docs/R1-C-TECHNICAL-DECISION.md` 仍是评审草案（Q4/Q5/Q7/Q8 与后端选型未裁定）。
 
 ## 构建与测试
 
@@ -35,6 +47,8 @@ docs/     设计文档（唯一语义来源；冲突时以 FAILED.md 与 STATE.m
           PORTABILITY.md 可移植性与证据追溯 / PRINCIPLES.md 原则
           R1-C-CAPABILITY-COMPARISON.md 资源域能力比较（研究比较文档：cgroup v2 / pidfd /
           subreaper / PGID 的分工与降级，**后端尚未选定、未实现**）
+          R1-C-TECHNICAL-DECISION.md 资源域技术裁定案（评审草案，未冻结）
+          PID1-ROADMAP.md 目标变更与 PID 1 路线（草案：五阶段 + 三条底线 + 验收口径）
 src/      keel_lifecycle.h/.c   M1 五态核心 / keel_invariants.h/.c 不变量检查器
 tests/    lifecycle/ 43 个确定性场景 / prop/ 属性测试 / real/ 真实进程用例 + helpers/ 测试替身
 scripts/  check_lines.sh 行数上限 / build_strict.sh 零警告门槛 / coverage.sh 覆盖率 / matrix_ledger.py 覆盖台账

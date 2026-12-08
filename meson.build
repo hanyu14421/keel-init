@@ -61,6 +61,7 @@ lifecycle_test = executable('lifecycle_test',
 
 invariants_test = executable('invariants_test',
   'tests/lifecycle/test_invariants.c',
+  'tests/lifecycle/inv_seed.c',
   link_with : core,
   include_directories : [inc, test_inc])
 

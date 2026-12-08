@@ -6,6 +6,7 @@
  */
 #include <stdio.h>
 
+#include "inv_seed.h"
 #include "keel_invariants.h"
 #include "keel_lifecycle.h"
 
@@ -74,19 +75,17 @@ static bool same(const snap *a, const snap *b)
            a->budget_ok == b->budget_ok;
 }
 
-/* 越界枚举只能靠"运行期才知道的值"来造：写成常量字面量会被
- * clang-analyzer 的 EnumCastOutOfRange 直接判死，而这里要的正是越界本身。
- * volatile 只为让分析器无法折叠出常量。 */
+/* 越界枚举只能靠"分析器求不出的值"来造：常量字面量与 volatile 局部都会被
+ * clang-analyzer 的 EnumCastOutOfRange 判死，而这里要的恰恰是越界本身。
+ * 取数点放在另一个 TU（inv_seed.c），跨 TU 分析器不求值。 */
 static keel_state bad_state(int v)
 {
-    volatile int x = v;
-    return (keel_state)x;
+    return (keel_state)keel_test_seed(v);
 }
 
 static keel_sub bad_sub(int v)
 {
-    volatile int x = v;
-    return (keel_sub)x;
+    return (keel_sub)keel_test_seed(v);
 }
 
 static keel_unit init_unit(void)

@@ -13,10 +13,11 @@
 ## 构建与测试
 
 ```sh
-meson setup build && ninja -C build
-meson test -C build --print-errorlogs
+sh scripts/build_strict.sh     # 零警告门槛：干净重建 + 告警数必须为 0 + 全部测试
 sh scripts/check_lines.sh      # 任何源文件 ≤ 700 行
 ```
+
+编译标准分层：核心与测试用 `-std=c2x`（gcc 11 的 C23 档位），公共头与 `include/keel/c_compat.h` 保持 C18 可编译，`tests/header_c18.c` 专门验证这一点。
 
 ## 目录
 

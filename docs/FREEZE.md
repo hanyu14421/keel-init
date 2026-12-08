@@ -40,6 +40,17 @@
 4. **M4 异步竞态**：`attempt_gen`、回调幂等、一次性决算、`pending_start` 与 `reset` 门槛交错。
 5. **M5 集成验证**：矩阵全格测试、故障注入、长时间运行与资源泄漏检查。
 
-## 5. 判断标准（不是"能启动服务"）
+## 5. 编译标准分层（冻结）
+
+- **公共头 + 兼容层保持 C18 可编译**：`include/keel/c_compat.h` 只包 `STATIC_ASSERT` / `NULLPTR` / `NODISCARD` 三个实际用到的特性，`[[]]` 属性必须同时看标准版本号（`__has_c_attribute` 在 C18 下也存在，只看它会让公共头不再 C18 可编译）。
+- **核心与测试用 C2X**：gcc 11 不接受 `-std=c23`，实际档位是 `-std=c2x`（`__STDC_VERSION__ = 202000L`）。模块分层用 meson 的 `override_options : ['c_std=...']` 逐目标指定，不是拿条件编译散在各文件里。
+- **C18 / C23 不是两套架构**：ABI、所有权规则、错误处理规范只有一套；枚举宽度用 `KEEL_STATIC_ASSERT` 钉死为 `int`，出现非 int 宽度就编译失败，而不是跨模块接口悄悄错位。
+- **兼容宏有独立测试**：`tests/compat_test.c` 同一份源码分别用 c18 与 c2x 编两次。
+
+## 6. 零警告门槛
+
+`scripts/build_strict.sh`：干净重建 + 统计 `warning:` 条数必须为 0 + 跑全部测试。旗标集合是 `-Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wcast-qual -Wwrite-strings -Wundef -Wdouble-promotion -Wformat=2 -Wvla -Wnull-dereference -Wconversion -Wsign-conversion`，配 `werror=true`，任何一条告警直接编译失败。CI 走同一脚本。
+
+## 7. 判断标准（不是"能启动服务"）
 
 失败后不谎报状态、不遗留失控资源、不被旧回调污染。

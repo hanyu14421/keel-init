@@ -69,14 +69,16 @@ static bool same(const snap_t *a, const snap_t *b)
            a->restart_allowed == b->restart_allowed && a->budget_ok == b->budget_ok;
 }
 
-/* 记录用：一条投递（事件、是否旧代际、payload）。 */
+/* 记录用：一条投递（事件、是否旧代际、payload、是否重复投递）。
+ * 重复投递也要记进来，否则"失败来自重复投递"时打印的序列不是真实执行序列。 */
 typedef struct {
     unsigned ev;
     int stale;
+    int dup;
     int payload;
 } rec_t;
 
-static rec_t seq[200];
+static rec_t seq[512];
 static unsigned seq_n;
 
 static unsigned long long rng_state;
@@ -111,20 +113,48 @@ static const char *ev_name(keel_event e)
     }
 }
 
+static void rec(unsigned ev, int stale, int dup, int payload)
+{
+    if (seq_n >= sizeof seq / sizeof seq[0])
+        return;                       /* 容量上限：只丢记录，不影响判定 */
+    seq[seq_n].ev = ev;
+    seq[seq_n].stale = stale;
+    seq[seq_n].dup = dup;
+    seq[seq_n].payload = payload;
+    seq_n++;
+}
+
 static void report(unsigned long long seed, unsigned at)
 {
     printf("PROP FAIL seed=%llu step=%u\n", seed, at);
     printf("replay:\n");
     for (unsigned i = 0; i < seq_n; i++)
-        printf("  ev=%s stale=%d payload=%d\n", ev_name((keel_event)seq[i].ev),
-               seq[i].stale, seq[i].payload);
+        printf("  ev=%-16s stale=%d dup=%d payload=%d\n",
+               ev_name((keel_event)seq[i].ev), seq[i].stale, seq[i].dup,
+               seq[i].payload);
 }
 
-/* 事件白名单：哪些事件允许让 attempt_gen 前进（= 真正开了新一轮）。 */
-static bool gen_may_advance(keel_event e)
+/* P1 的开轮判定：不只看事件类型，还要看原状态与落地形态。
+ * 合法开轮入口（全部经 enter_starting / 等价代码，落 STARTING(WAIT_DEPS, TERMINATING)）：
+ *   STOPPED  + START_REQ       直接开轮
+ *   STOPPING + PROCS_GONE/SCAN 兑现 pending_start
+ *   FAILED   + START_REQ       已 settled 立刻开门
+ *   FAILED   + PROCS_GONE/SCAN settle_and_decide 里兑现 pending_start
+ *   FAILED   + RESET           清账后经 enter_starting 开轮
+ * 判定要求三件事同时成立：前置 (原状态, 事件) 合法、落点形态是开轮形态、恰好 +1。 */
+static bool legal_open_round(int st, keel_event e)
 {
-    return e == KEEL_EV_START_REQ || e == KEEL_EV_RESET ||
-           e == KEEL_EV_PROCS_GONE || e == KEEL_EV_SCAN;
+    switch (e) {
+    case KEEL_EV_START_REQ:
+        return st == (int)KEEL_STOPPED || st == (int)KEEL_FAILED;
+    case KEEL_EV_PROCS_GONE:
+    case KEEL_EV_SCAN:
+        return st == (int)KEEL_STOPPING || st == (int)KEEL_FAILED;
+    case KEEL_EV_RESET:
+        return st == (int)KEEL_FAILED;
+    default:
+        return false;
+    }
 }
 
 static int run_seed(unsigned long long seed, unsigned steps)
@@ -166,16 +196,12 @@ static int run_seed(unsigned long long seed, unsigned steps)
             printf("frame: st=%d sub=%d refs=%u pend=%d ovr=%d gen=%u cause=%d\n",
                    (int)u.st, (int)u.sub, u.refs, u.pending_start ? 1 : 0,
                    u.stop_override ? 1 : 0, u.attempt_gen, (int)u.cause);
-            seq[seq_n].ev = (unsigned)e; seq[seq_n].payload = payload;
-            seq[seq_n].stale = stale; seq_n++;
+            rec((unsigned)e, stale, 0, payload);
             report(seed, i);
             return 1;
         }
         snap_t after = snap(&u);
-        seq[seq_n].ev = (unsigned)e;
-        seq[seq_n].stale = stale;
-        seq[seq_n].payload = payload;
-        seq_n++;
+        rec((unsigned)e, stale, 0, payload);
 
         if (stale) {                       /* P4：旧代际事件不污染当前轮 */
             if (!o.stale || !same(&before, &after)) {
@@ -186,15 +212,28 @@ static int run_seed(unsigned long long seed, unsigned steps)
             continue;                      /* 旧代际不参与其余性质 */
         }
 
-        /* P1：attempt_gen 单调不减，且只在真正开新轮的入口上增加 */
+        /* P1：attempt_gen 单调不减；增加时必须"前置合法 + 落点是开轮形态 + 恰好 +1" */
         if (after.attempt_gen < before.attempt_gen) {
             printf("P1 attempt_gen 回退 %u -> %u (%s)\n", before.attempt_gen,
                    after.attempt_gen, ev_name(e));
             bad++;
-        } else if (after.attempt_gen != before.attempt_gen && !gen_may_advance(e)) {
-            printf("P1 attempt_gen 在 %s 上前进了 %u -> %u（不该开轮）\n", ev_name(e),
-                   before.attempt_gen, after.attempt_gen);
-            bad++;
+        } else if (after.attempt_gen != before.attempt_gen) {
+            if (after.attempt_gen != before.attempt_gen + 1u) {
+                printf("P1 %s 让 attempt_gen 一次走了 %u 格 (%u -> %u)\n", ev_name(e),
+                       after.attempt_gen - before.attempt_gen, before.attempt_gen,
+                       after.attempt_gen);
+                bad++;
+            } else if (!legal_open_round(before.st, e)) {
+                printf("P1 非法开轮入口: st=%d + %s\n", before.st, ev_name(e));
+                bad++;
+            } else if (after.st != (int)KEEL_STARTING ||
+                       after.phase != (int)KEEL_PHASE_WAIT_DEPS ||
+                       after.sub != (int)KEEL_TERMINATING) {
+                printf("P1 %s 增加了代际但没落进 STARTING(WAIT_DEPS, TERMINATING): "
+                       "st=%d sub=%d phase=%d\n", ev_name(e), after.st, after.sub,
+                       after.phase);
+                bad++;
+            }
         }
 
         /* P2：同一轮内 cause 一旦确定不可被后续事件覆盖；唯一例外是 RESET 清账 */
@@ -227,6 +266,7 @@ static int run_seed(unsigned long long seed, unsigned steps)
             snap_t once = snap(&u);
             keel_input in2 = in;
             (void)step(&u, in2);
+            rec((unsigned)e, 0, 1, payload);   /* 第二次投递同一条事件 */
             snap_t twice = snap(&u);
             if (!same(&once, &twice)) {
                 printf("IDEMPOTENCE %s 重复投递改变了帧 (st %d->%d refs %u->%u ovr %d->%d pend %d->%d)\n",

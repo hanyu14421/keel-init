@@ -324,3 +324,27 @@ S4 的产出要被如实读成两句话，不能混成一句：
 
 `scripts/coverage.sh` 的两个前提也在此记录：独立构建目录 `build-cov`（不污染 `build/`，不进 git），`lifecycle_test` / `invariants_test` / `prop_test` 三个可执行都参与采集；
 `build-cov` 下若 gcov 无汇总行，脚本 exit 1，不留空报告。
+
+### 13.7 未覆盖清单（S4 后续补强，不重开 S4）
+
+`scripts/coverage.sh` 现在除了汇总行，还导出 `build-cov/uncovered.txt`：逐源文件的
+`#####` 行号、`never executed` 分支、`executed-but-taken-0%` 分支（清单是构建产物，不入库）。
+本机一次实际采集：`keel_lifecycle.c` 未覆盖行 59 条、未执行分支 40 条、
+"执行到但从未走通的分支" 0 条；`keel_invariants.c` 未覆盖行 1 条（`:16`）、未执行分支 0 条。
+
+按语义重要性分三类（分类是判断，不是覆盖率结论）：
+
+- **展示函数（语义无风险，但确实没测）**：`:42-:98` 一整段 `keel_state_name` /
+  `keel_sub_name` / `cause` / `notify` 的 `switch`，加 `keel_check_code` 的 `STARTING` 分支
+  （`:609-:614`，`--check` 路径当前无人调用）。
+- **幂等早退（语义重要）**：`commit_decision` 返回 false（`:159-:161`）、
+  `settle_and_decide` 的两处早退（`:170` 已 SETTLED、`:177` 未 settled）、
+  `landing_stopping` 的"还没干净，等下一次"（`:430`）。这些正好是"重复调用不出错"的支撑点，
+  值得单独补确定性场景，而不是靠随机流撞。
+- **真正的行为缺口（语义重要）**：`oneshot` 成功退出落 `STOPPED`（`:198-:201`，测试里
+  `oneshot` 从未置真）；`RUNNING` 下信号退出写证据（`:408-:411`）；
+  `RESET` 后立刻兑现 `pending_start`（`:569-:571`）；脏 `STOPPED` 发现残留进 `FAILED`（`:260`）；
+  `RUNNING` 下 `STOP_REQ` 因 `refs > 1` 被拒（`:378-:379`，属已登记未决区域）。
+- 其余（`:137`、`:248` 等）是防御分支，正常路径下不可达，测它要先造非法帧。
+
+**不设 90%/95% 硬门槛**。补哪些先按上面第二、三类排，补完再谈阈值。

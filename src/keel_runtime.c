@@ -157,6 +157,8 @@ static void dispatch_and_act(keel_rt *rt, keel_rt_unit *u, keel_event ev,
 
 static void on_exec_report(keel_rt *rt, keel_rt_unit *u)
 {
+    if (u->exec_fd < 0)
+        return; /* 通道已收：静态分析与运行期都不该在这里读 -1 */
     char b[64];
     ssize_t r = read(u->exec_fd, b, sizeof b - 1U);
     if (r < 0) {
@@ -189,6 +191,8 @@ static void on_exec_report(keel_rt *rt, keel_rt_unit *u)
 
 static void on_notify(keel_rt *rt, keel_rt_unit *u)
 {
+    if (u->notify_fd < 0)
+        return;
     char b[64];
     ssize_t r = read(u->notify_fd, b, sizeof b - 1U);
     if (r < 0) {

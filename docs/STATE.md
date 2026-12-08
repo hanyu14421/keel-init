@@ -327,8 +327,10 @@ satisfied = f(state, type_config, reason, quarantined, closing)
 | `reload_pending` | 有配置变更待生效 | 重载时置位 |
 | `stop_timed_out` | 本轮停止已超时 | 停止超时时置位；新尝试清零 |
 | `stop_override` | 用户显式停止意图 | `stop` 置位；新外部需求清除（10.6） |
-| `stop_pin` | 非用户意志的停止压制（当前只有 `PART_OF_STOP`） | `PART_OF_STOP` 置位；**置位之后**新到达的外部需求清除（10.7） |
-| `pin_seq` / `demand_seq` | 压制序号 / 受理序号，单调递增 | 置 pin 时 `pin_seq = demand_seq`；每受理一次外部需求 `demand_seq++` |
+| `pin_start` | 钉在运行态（dinit `pinned_started`）：期望态为 `STOPPED` 也拒绝停止 | `start --pin` 置位；只有 `unpin` 与关机时清除 |
+| `pin_stop` | 钉在停止态（dinit `pinned_stopped`）：期望态为 `STARTED` 也拒绝启动 | `stop --pin`、`PART_OF_STOP` 置位；`unpin` / `start --unpin` / 父级重启 / 关机清除 |
+| `pin_src` | `pin_stop` 的来源标签（`USER` 或 `PART_OF:<父名>`），只用于配对解除与审计 | 置位时写，解除时清 |
+| `dept_pin_start` | 派生：任一硬依赖者 `pin_start` 时我被动钉住，沿 `depends-on` 传递 | 无人直接写，由依赖图重算（dinit `dept_pinned_started`） |
 | `pending_start` | 停止期间已受理、待兑现的启动意图 | `STOPPING` 收到 `START_REQ` 时置位；`PROCS_GONE` 处理完毕清除 |
 | `had_procs` | 本轮是否创建过进程 | 每次尝试起点清零，创建首个进程时置位 |
 | `desired_state` | 意图 | 由公式推出，**不许直接写** |
@@ -381,25 +383,44 @@ quarantined-listen = keep      # 默认 keep：不主动 close，保留内核队
 
 ## 10. 引用计数与自动停止
 
-### 10.1 公式（`closing` 是约束，不是引用）
+本节整体沿用 dinit 的模型（`service.h` 开头那张 2×4 表），只在三处做增补：把 `start_explicit` 扩展成带来源的引用、增加 `ACTIVATION` 这个 dinit 没有的持有来源、增加全局的 `closing`。**凡是 dinit 已有的机制，一律用它的名字和语义，不另造一套。**
+
+### 10.1 两个状态维度：当前态 × 期望态（dinit 原样）
+
+dinit 的 `service_record` 同时持有一个**当前态**和一个**期望态**，pin 只是让服务"暂时不理会期望态"：
+
+| 当前 / 期望 | 含义 | 我们的对应 |
+|---|---|---|
+| `STOPPED / STOPPED` | 停着，且应该停 | `STOPPED` |
+| `STOPPED / STARTED` | **停着但被钉住**，必须 `unpin` 才能启动 | `STOPPED` + `pin_stop` |
+| `STARTING / STARTED` | 正在起 | `STARTING` |
+| `STARTING / STOPPED` | 起完就停（启动被中断但仍要走完 exec 判定） | `STARTING` + `stop_override` |
+| `STARTED / STARTED` | 跑着，且应该跑 | `RUNNING` |
+| `STARTED / STOPPED` | **跑着但被钉住**，必须 `unpin` 才能停 | `RUNNING` + `pin_start` |
+| `STOPPING / STOPPED` | 正在停 | `STOPPING` |
+| `STOPPING / STARTED` | 停完会再起 | `STOPPING` + `pending_start` |
+
+由此期望态仍是**派生**的（我们不学 dinit 把它做成可写的存字段，因为那会出现两个真源）：
 
 ```
-desired_state = (closing || stop_override || stop_pin) ? STOPPED
+desired_state = (closing || stop_override) ? STOPPED
               : (sum(refs) > 0 ? STARTED : STOPPED)
 
 refs = { MANUAL, DEPENDENCY, ACTIVATION, INTERNAL }
 ACTIVATION = (socket_refs ≠ ∅) || timer_ref
 ```
 
-`closing`、`stop_override`、`stop_pin` **都不进 `refs`**，它们是压在求和之上的**约束层**。三者的区别是**谁的意思**：
+而 pin 与 `closing` **不进公式**，它们是**转换闸门**——只禁止离开当前状态，不改期望态：
 
-| 约束 | 代表谁 | 能否撤销 | 谁来解除 |
+| 闸门 | 对应 dinit | 行为 | 解除路径（唯一四类） |
 |---|---|---|---|
-| `closing` | 全局生命周期（关机） | 不能 | 直到进程结束 |
-| `stop_override` | **用户意志** | 能 | 任何新的外部需求（10.6） |
-| `stop_pin` | **别的单元的停止传播**（`part-of` 父级） | 能 | **置位之后**新到达的外部需求（10.7） |
+| `closing` | 无（我们新增） | 期望态恒为 `STOPPED`，且拒绝一切启动 | 不解除，直到进程结束 |
+| `stop_override` | `bring_down`（`stop(true)`） | 期望态强制 `STOPPED`，无视剩余 `refs` | 任何新外部需求（10.6） |
+| `pin_stop` | `pinned_stopped` | 期望态可以是 `STARTED`，但**拒绝启动转换** | `unpin`、`start --unpin`、父级重新启动（10.7）、关机强解 |
+| `pin_start` | `pinned_started` | 期望态可以是 `STOPPED`，但**拒绝停止转换** | `unpin`、关机强解 |
+| `dept_pin_start` | `dept_pinned_started` | 派生：任一硬依赖者 `pin_start` 时我被动 `pin_start`，沿 `depends-on` 传递 | 随那个依赖者 `unpin` 自动解除 |
 
-三者的语义不能混用：`stop_pin` 不许被当成"用户按了停"，`stop_override` 也不许被 `part-of` 传播写脏——否则审计里就分不清"用户要停"和"爹停了"。
+**`pin` 与 `stop_override` 的根本区别**：`stop_override` 是"意思变了"（期望态被改写，所以任何新需求到达就该恢复）；`pin` 是"意思没变、但暂时不执行"（期望态没被改写，所以**没有任何自动恢复**，只能显式解除）。把两者混成一个"停止标记"会在日志里彻底说不清"这次停到底是谁的意思、为什么停不下来"。
 
 `socket_refs` 是**集合**（每个 socket 对象一份），不是一个布尔；`timer_ref` 是布尔。两者都只表示"这个来源有没有需求"，不表示需求数量。
 
@@ -489,9 +510,13 @@ HOLD 语义有一个必然的循环依赖，必须先破掉：
 | `MANUAL` + `ACTIVATION`，且无 `DEPENDENCY` / `INTERNAL` | **允许**：撤销 `MANUAL`，清空当前 `ACTIVATION` 来源，置 `stop_override`，进 `STOPPING` |
 | 有 `INTERNAL` | **拒绝**（报告持有者）；`INTERNAL` 只能由其所有者解除，`--force` 也不得直接清零 |
 | 有 `DEPENDENCY` | 普通 `stop` **拒绝**（"仍被 N 个依赖者需要"）。`--force` 才允许打破依赖保持；必须先向所有直接依赖者提交 `DEPENDENCY_LOST`，让依赖者按自己的状态机停止并由其所有者路径释放 `DEPENDENCY` 引用。禁止直接把 `required_by` 计数清零 |
+| `pin_start` 为真（自己 `start --pin`，或硬依赖者被钉导致 `dept_pin_start`） | **拒绝**，回 `PINNEDSTARTED`；**`--force` 也穿不透**（dinit 的控制面同样先判 pin）。必须先 `unpin` |
+| `stop --pin` | 上面该做的照做，另外置 `pin_stop`：停稳后不理会随后到达的启动需求，直到 `unpin` 或 `start --unpin`。`start` 在 `pin_stop` 状态下回 `PINNEDSTOPPED` |
 | 配置了 `refuse-manual-stop` | 拒绝（只挡 `MANUAL` 来源的停止请求）；`--force` 可绕过并写审计 |
 | `quarantined` | 拒绝状态转换（可清账，状态不变，见注 F） |
 | `closing` | 拒绝（已在关闭序列中） |
+
+**`--force` 就是 dinit 的 `bring_down`**（`stop(true)`）：清掉显式启动、把期望态强制成 `STOPPED`，然后由 `forced_stop()` 传播给依赖者。它的边界要照抄 dinit：**pin 在它之上**——`stop(true)` 里先清 `start_explicit`、再设期望态，最后 `if (is_start_pinned()) return;`，所以 `--force` 改得了期望态，**改不了 pin**。
 
 **引用所有权与强制停止**：引用只能由其所有者释放，`--force` 不得直接清空整个 `refs` 或把 `required_by` 归零。强制停止依赖者仍在使用的单元时，管理器必须先向这些依赖者提交 `DEPENDENCY_LOST`，依赖者进入自己的停止流程；其 `DEPENDENCY` 引用在依赖边实际解除时由依赖者所有者路径幂等释放。目标单元在这段传播期间由 `stop_override` 压住目标状态，不能因引用尚未释放而继续保持 `RUNNING`。`MANUAL` 与 `ACTIVATION` 引用按本节规则撤销；`INTERNAL` 引用不得被普通 `stop` 或 `stop --force` 伪造清零，若仍有 `INTERNAL` 持有者，必须拒绝并报告持有者，先停止/解除对应 target 或管理器内部持有关系。所有引用释放均须幂等，迟到的重复释放不得造成负计数。
 
@@ -509,43 +534,71 @@ HOLD 语义有一个必然的循环依赖，必须先破掉：
 | 来源 | 路径 | 是否置 `stop_override` |
 |---|---|---|
 | 依赖失效 | `DEPS_FAILED` → `DEPENDENCY_LOST` 停止（依赖者自己发起） | 否 |
-| `part-of` 父级停止 | `PART_OF_STOP`（10.7），用 `stop_pin` | 否 |
+| `part-of` 父级停止 | `PART_OF_STOP`（10.7），用 `pin_stop`（`pin_src = PART_OF:<父>`） | 否 |
 | 引用归于零 | `INTERNAL_RELEASE` / 激活释放后的求和（10.4），**不是停止授权** | 否 |
 | 管理器关闭 | `MANAGER_SHUTDOWN`（10.8），由 `closing` 压住 | 否 |
 
 换句话说：`stop_override` 是**用户意志的唯一载体**，任何非手动来源都不许写它，否则 `keel-ctl` 就再也说不清"这次停到底是谁的意思"。
 
-### 10.7 `PART_OF_STOP`：停止传播是独立原因，不是优先级里的一档
+### 10.7 `PART_OF_STOP`：停止传播 = 强制停 + 配对 `pin_stop`
 
 父服务 P 停下时，凡声明 `part-of: P` 的单元收到 `PART_OF_STOP`。它**既不是**手动停止，**也不是**引用归零，因此不能靠"放引用"实现——`part-of` 本来就不持有引用（原则 14）。
 
-必须先摆到台面上的循环：C 同时有 `MANUAL` 和 `ACTIVATION`，P 停了 → C 收到 `PART_OF_STOP` → C 停下 → 那两份引用还挂着 → `desired_state` 立刻又是 `STARTED` → C 重新起来 → 等于 P 没停成。**只写成"优先级高于 `ACTIVATION`、低于 `DEPENDENCY`"解决不了它**：问题不是谁优先，而是"停下之后谁还叫得动它"。
+必须先摆到台面上的循环：C 同时有 `MANUAL` 和 `ACTIVATION`，P 停了 → C 收到 `PART_OF_STOP` → C 停下 → 那两份引用还挂着 → 期望态立刻又是 `STARTED` → C 重新起来 → 等于 P 没停成。**写成"优先级高于 `ACTIVATION`、低于 `DEPENDENCY`"解决不了它**：问题不是谁优先，而是"停下之后谁还叫得动它"。
 
-规则：
+照 dinit 的解法：**强制停（清显式启动）+ `pin_stop`**。规则：
 
-1. 收到 `PART_OF_STOP` 置 `stop_pin = PART_OF_STOP`、`pin_seq = demand_seq`；**不置 `stop_override`**，不增不减任何引用；
+1. 收到 `PART_OF_STOP` → 按 10.6 的 `--force` 语义处理（清该单元 `MANUAL`、期望态压 `STOPPED`、按 dinit 的 `forced_stop()` 向它的直接依赖者传播 `DEPENDENCY_LOST`），**并且**置 `pin_stop`、`pin_src = PART_OF:<父>`；不置 `stop_override`；
 2. 有进程 → 进 `STOPPING`（本轮成因 `reason = PART_OF_STOP`）；`exec` 未成功 → 取消启动落 `STOPPED`；
-3. `stop_pin` 期间，账上那些**旧**引用一律不许把单元拉起——这就是"启动抑制"；
-4. 解除条件只有一个：**置位之后**新到达的外部需求，判据 `demand_seq > pin_seq`，命中即清 `stop_pin` 并按求和重算。旧引用（哪怕 `MANUAL` 还在）永远解不开它；
-5. 于是"P 停 C 也停、旧账叫不醒它、用户重新 `start` 就又能跑"三件事同时成立，`part-of` 不会变成永久禁令。
+3. `pin_stop` 期间，账上剩下的引用（典型是 socket 的 `ACTIVATION`）**一律叫不醒它**——这就是 dinit 的 `STOPPED / STARTED` 那一格，不是我们发明的优先级；
+4. 解除只有三条路径，**没有"需求到达自动解除"这一条**：
+   - 用户显式 `unpin`；
+   - 用户 `start --unpin`（"这一次我明确要它跑"，一次性显式动作）；
+   - **配对解除**：那个父 P 收到被受理的 `START_REQ`（或自己被 `reset`）时，解除它给子置的 `pin_stop`；父没重启就一直钉着。
+5. 落 `FAILED` 时 `pin_stop` 一并清除（终态不该带着一个"不许启动"的闸门，否则 `--check` 与 `start` 的行为会和 `FAILED` 自相矛盾）。
+
+于是"P 停 C 也停、旧账叫不醒它、P 起来（或人明确说要跑）才恢复"三件事同时成立，`part-of` 不会变成永久禁令，也不会变成"爹一停儿子自己爬起来"。
 
 ### 10.8 `MANAGER_SHUTDOWN`：管理器级停止，不是"root 按了停"
 
-关机序列对每个单元发的是**管理器级停止**，`reason = MANAGER_SHUTDOWN`。它和 10.6 的手动停止必须有三处不同：
+关机序列对每个单元发的是**管理器级停止**，`reason = MANAGER_SHUTDOWN`。dinit 的对应代码很短，照着抄就行：
+
+```cpp
+for (auto *svc : records) { svc->stop(false); svc->unpin(); }   // stop_all_services()
+```
+
+也就是说：**关机先把 pin 全解掉，再逐个停**——否则 `pinned_started` 的服务会永远阻碍关机（dinit 的 `forced_stop()` 遇到 `is_start_pinned()` 会直接放弃传播）。它与 10.6 的手动停止还有三处必须不同：
 
 | 维度 | 手动 `stop` | `MANAGER_SHUTDOWN` |
 |---|---|---|
 | 授权来源 | 用户意志，置 `stop_override` | `closing` 已是更强的全局压制，**不再置 `stop_override`** |
 | 引用 | 按 10.6 撤销 `MANUAL` / `ACTIVATION` | **一份也不动**：引用由关闭序列按依赖后序逐个释放 |
-| 能否被挡回 | 会被 `DEPENDENCY` / `INTERNAL` / `refuse-manual-stop` 挡住 | **一律不挡**：关机不接受"还被需要"作为理由，只如实记录谁没停干净 |
+| 能否被挡回 | 会被 `DEPENDENCY` / `INTERNAL` / `refuse-manual-stop` / `pin` 挡住 | **一律不挡**：pin 被强制解除，"还被需要"也不接受，只如实记录谁没停干净 |
 
 `refuse-manual-stop` 只挡手动停止、不挡关机——否则一个配置项就能让机器永远关不掉。`quarantined` 的单元在关机时保持 `STOPPING (quarantined)`，如实记录后继续（4.7）。
 
-### 10.5 与 dinit 的对应
+### 10.9 与 dinit 的机制对照
 
-- `MANUAL` ≈ dinit 显式激活；`DEPENDENCY` ≈ dinit 的 `required_by`；
-- dinit 的 `release` = 只减 `MANUAL`、且"仅当无别的活动依赖者时才真停"——即我们的求和规则；
-- dinit 的 `stop` 在"我是别的活动服务的依赖"时失败且无效果——是我们 `refuse-manual-stop` 的原型。
+**规则：先问 dinit 有没有，有就照抄它的名字和语义；没有才写新增理由。** 目前全部对应如下：
+
+| 我们的概念 | dinit 对应 | 关系 |
+|---|---|---|
+| `MANUAL` | `start_explicit`（布尔） | **扩展**：由布尔扩成带来源的引用，以便审计"谁要它跑" |
+| `DEPENDENCY` | `required_by`（按依赖者计数） | 原样 |
+| `stop_override` | `bring_down`（`stop(true)`） | 原样：清显式启动 + 期望态压 `STOPPED` + 传播给依赖者 |
+| `--force` 传播 | `forced_stop()` | 原样：只改期望态与传播，遇到 `is_start_pinned()` 收手 |
+| `pin_start` | `pinned_started` | 原样：期望态 `STOPPED` 也拒绝停 |
+| `pin_stop` | `pinned_stopped` | 原样：期望态 `STARTED` 也拒绝起 |
+| `dept_pin_start` | `dept_pinned_started` | 原样：硬依赖者被钉则我被动钉，沿依赖传递 |
+| `unpin` / `start --unpin` | `unpin()` / `dinitctl unpin` | 原样：清 pin 后立即重算，必要时马上启停 |
+| `PINNEDSTARTED` / `PINNEDSTOPPED` | 同名控制面回复 | 原样 |
+| `release` 语义 | `release()` | 原样：只减显式启动，`required_by` 归零才真停 |
+| `ACTIVATION` | **无**（dinit 的服务一停 socket 就关，需求随之消失） | **新增**：让 socket 比服务活得久，但因此必须用 `pin` 兜住"停了别自己回来" |
+| `INTERNAL` | **无** | 新增（10.4，两个持有者） |
+| `closing` | **无**（dinit 用 `restart_enabled=false` + 逐单元 stop） | 新增（4.7） |
+| `FAILED` 主状态 + `reason` | **无**（dinit 只有 `STOPPED` 加 `stop_reason`） | 新增，"停了"与"坏了"必须可区分 |
+
+最后两行是我们唯一的真实偏离，其余全是原有的机制。
 
 ---
 
@@ -577,13 +630,15 @@ HOLD 语义有一个必然的循环依赖，必须先破掉：
 9. **没有新的进程退出，就不许覆盖 `last_exit_status`**；exec 错误另立 `last_exec_error`。
 10. `satisfied` 是当前可用性，`milestone_reached` 是历史达成；两者都不可直接写。
 11. `depends-on` 看 `satisfied`，`depends-ms` 看 `milestone_reached`；不共用返回值。
-12. `desired_state` 由公式推出；`closing` 是约束不是引用；关闭期间 `refs` 只减不增。
+12. `desired_state` 由公式推出（不学 dinit 做成可写字段，避免两个真源）；`closing` 与 `stop_override` 改写期望态，`pin` **不改写期望态，只封住转换**；关闭期间 `refs` 只减不增。
 13. `ACTIVATION` 是 HOLD 语义，释放点只能是**该轮生命周期结束**；`socket_refs` 按对象计、幂等；被拒的激活立即释放。早放必抖，晚放必永不停。
 14. `part-of` 不产生启动引用；`INTERNAL` 只许两个来源。
 15. 代际分三类，各校验各的；socket 事件只看 `resource_gen`，不看 `attempt_gen`。
 16. **"请求是否受理"与"是否发生状态转换"是两件独立的事**。被拒绝的请求：不入账引用、不改 `state`/`phase`/`reason`/时间戳/生命周期/退出证据，只写一条拒绝审计（来源、代际、原因）。被受理的请求照 10.2 增减引用，即使它不产生任何状态转换（幂等）。把这两件事混成一句"零副作用"，必然丢掉该减的那一份引用。
 17. `closing` 之后全系统不可再激活；关机不允许声称"全部干净停止"。
 18. **任何 `FAILED` 必须带可追溯的失败原因与对应证据**。只有发生过真实进程退出时，才要求存在 `last_exit_status`（配 `has_exit_status`）；exec 失败、启动超时等**从未创建进程**的情形，证据是 `last_exec_error` 或超时记录，不是退出码。任何情形都**不许编造退出码**。
-19. 停止有五个来源、五条路径：手动（`stop_override`）、依赖失效（`DEPENDENCY_LOST`）、父级停止（`PART_OF_STOP` + `stop_pin`）、引用归零（`INTERNAL_RELEASE` 及激活释放的求和）、关机（`MANAGER_SHUTDOWN`）。**只有手动来源能写 `stop_override`**；不许把它们压成一条优先级阶梯。
+19. 停止有五个来源、五条路径：手动（`stop_override`）、依赖失效（`DEPENDENCY_LOST`）、父级停止（`PART_OF_STOP` + `pin_stop`）、引用归零（`INTERNAL_RELEASE` 及激活释放的求和）、关机（`MANAGER_SHUTDOWN`）。**只有手动来源能写 `stop_override`**；不许把它们压成一条优先级阶梯。
 20. `INTERNAL` 只能由持有者经 `INTERNAL_RELEASE` 释放；`MANAGER_SHUTDOWN` 是管理器级停止，不得复用用户手动停止规则，也不得被 `refuse-manual-stop` 挡住。
 21. 停止期间受理的启动意图**不是垃圾**：它要么在清理完成后兑现，要么明确作废并留下痕迹；**不许无声消失**，也不许在旧实例消失之前兑现。
+22. `pin` 不是"意思变了"，而是"意思没变、暂时不执行"：`pin_stop` 让期望态 `STARTED` 也拒绝启动，`pin_start` 让期望态 `STOPPED` 也拒绝停止，`dept_pin_start` 沿 `depends-on` 传递。解除只有四条路径——`unpin`、`start --unpin`、`part-of` 父级重启的配对解除、关机强解；**没有"需求到达自动解除"**。`--force` 改得了期望态，改不了 `pin`。
+23. **不另造机制**：新概念先问 dinit 有没有（10.9 那张表），有就用它的名字和语义；没有才写新增理由。目前真正新增的只有 `ACTIVATION`、`INTERNAL`、`closing`、`FAILED`+`reason` 四项。

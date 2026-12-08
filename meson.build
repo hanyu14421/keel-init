@@ -76,6 +76,8 @@ prop_test = executable('prop_test',
 # 状态机不该反向依赖运行时的任何东西。
 keel_runtime = static_library('keel_runtime',
   'src/keel_runtime.c',
+  'src/keel_rt_log.c',
+  'src/keel_rt_spawn.c',
   include_directories : inc,
   link_with : core)
 

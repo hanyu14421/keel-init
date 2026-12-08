@@ -9,6 +9,7 @@
  *     否则会把 `is_settled()` 永久钉成假。
  */
 #include "keel_runtime.h"
+#include "keel_rt_internal.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -20,62 +21,11 @@
 #include <string.h>
 #include <sys/signalfd.h>
 #include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
 
 #define FD_NOTIFY 3
 #define FD_CMD 4
 #define FD_EXEC 5
-
-static void log_line(keel_rt *rt, const char *fmt, ...)
-    __attribute__((format(printf, 2, 3)));
-
-static uint64_t now_ms(void)
-{
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
-        return 0;
-    return (uint64_t)ts.tv_sec * 1000U + (uint64_t)ts.tv_nsec / 1000000U;
-}
-
-static const char *phase_str(keel_phase p)
-{
-    switch (p) {
-    case KEEL_PHASE_NONE: return "-";
-    case KEEL_PHASE_WAIT_DEPS: return "WAIT_DEPS";
-    case KEEL_PHASE_EXEC: return "EXEC";
-    case KEEL_PHASE_WAIT_READY: return "WAIT_READY";
-    case KEEL_PHASE_WAIT_RESTART: return "WAIT_RESTART";
-    }
-    return "?";
-}
-
-static void log_line(keel_rt *rt, const char *fmt, ...)
-{
-    if (rt->log == NULL)
-        return;
-    va_list ap;
-    va_start(ap, fmt);
-    (void)vfprintf(rt->log, fmt, ap);
-    va_end(ap);
-    (void)fputc('\n', rt->log);
-    (void)fflush(rt->log);
-}
-
-static void log_state(keel_rt *rt, keel_rt_unit *u)
-{
-    if (u->sm.st == u->logged_st && u->sm.phase == u->logged_phase &&
-        u->sm.attempt_gen == u->logged_gen)
-        return;
-    u->logged_st = u->sm.st;
-    u->logged_phase = u->sm.phase;
-    u->logged_gen = u->sm.attempt_gen;
-    rt->transitions++;
-    log_line(rt, "[%s] %s(%s) gen=%u cause=%s clear=%s sub=%s", u->name,
-             keel_state_name(u->sm.st), phase_str(u->sm.phase),
-             u->sm.attempt_gen, keel_cause_name(u->sm.cause),
-             keel_clear_name(u->sm.clear), keel_sub_name(u->sm.sub));
-}
 
 static void close_fd(int *fd)
 {
@@ -172,125 +122,6 @@ int keel_rt_init(keel_rt *rt, const keel_rt_spec *specs, size_t n, FILE *log)
 
 /* ---------- 副作用：spawn ---------- */
 
-/* 子进程侧：装三条通道、exec；exec 失败按 fd 5 的约定报错。只在 fork 后调用，不返回。 */
-static void child_side(char *const *argv, int *fds, size_t nfds)
-    __attribute__((noreturn));
-static void child_side(char *const *argv, int *fds, size_t nfds)
-{
-    (void)setpgid(0, 0);
-    int ntf_w = fds[1];
-    int cmd_r = fds[2];
-    int exf_w = fds[5];
-    if (dup2(ntf_w, FD_NOTIFY) < 0 || dup2(cmd_r, FD_CMD) < 0 ||
-        dup2(exf_w, FD_EXEC) < 0)
-        _exit(126);
-    /* dup2 会清掉 CLOEXEC，必须补回去：fd 5 的判据就是"exec 成功则内核关掉它"。
-     * 不补这一步，exec 成功的进程会一直持有 fd 5，握手永远等不到 EOF。 */
-    if (fcntl(FD_EXEC, F_SETFD, FD_CLOEXEC) < 0)
-        _exit(126);
-    /* dup2 得到的三端不带 CLOEXEC；其余原 fd 一律关掉（含本单元的其它 pipe 端）。 */
-    for (size_t i = 0; i < nfds; i++) {
-        int fd = fds[i];
-        if (fd > FD_EXEC)
-            (void)close(fd);
-    }
-    execv(argv[0], argv);
-    int e = errno;
-    char b[48];
-    int k = snprintf(b, sizeof b, "EXECFAIL %d\n", e);
-    if (k > 0)
-        (void)write(FD_EXEC, b, (size_t)k);
-    _exit(127);
-}
-
-/* 成功返回 0；失败返回 -1 并把 errno 留住（单元级错误，不杀管理器）。
- *
- * 静态分析说明：gcc-13 的 -fanalyzer 无法跟踪"fd 所有权跨 fork 转移"，
- * 会把 child 分支里 dup2/close 之后的端点在函数末尾报成 fd leak（同一处告警在
- * tests/real/real_test.c 里已按 §7 S-1…S-5 的条件做过局部屏蔽）。这里同样只压
- * 这一条诊断、只覆盖这一个函数体、只在 GCC≥12 且非 clang 时生效；
- * clang / gcc<12 照常分析；本函数的 fd 移交逻辑一旦改动必须复审这条屏蔽。
- */
-#if defined(__GNUC__) && __GNUC__ >= 12 && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
-#endif
-static int spawn_unit(keel_rt *rt, keel_rt_unit *u)
-{
-    int ntf_r = -1, ntf_w = -1;
-    int cmd_r = -1, cmd_w = -1;
-    int exf_r = -1, exf_w = -1;
-    int rc = -1;
-    int ntf[2] = { -1, -1 };
-    int cmd[2] = { -1, -1 };
-    int exf[2] = { -1, -1 };
-
-    if (pipe2(ntf, O_CLOEXEC) != 0)
-        goto out;
-    ntf_r = ntf[0];
-    ntf_w = ntf[1];
-    if (pipe2(cmd, O_CLOEXEC) != 0)
-        goto out;
-    cmd_r = cmd[0];
-    cmd_w = cmd[1];
-    if (pipe2(exf, O_CLOEXEC) != 0)
-        goto out;
-    exf_r = exf[0];
-    exf_w = exf[1];
-
-    pid_t pid = fork();
-    if (pid < 0)
-        goto out;
-    if (pid == 0) {
-        int fds[6];
-        fds[0] = ntf_r;
-        fds[1] = ntf_w;
-        fds[2] = cmd_r;
-        fds[3] = cmd_w;
-        fds[4] = exf_r;
-        fds[5] = exf_w;
-        child_side(u->argv, fds, 6U);
-    }
-
-    /* 父侧只留三个读/写端，其余立刻关掉（不留到 out 分支之外）。 */
-    u->pid = pid;
-    u->pgid = pid;
-    u->notify_fd = ntf_r;
-    u->cmd_wfd = cmd_w;
-    u->exec_fd = exf_r;
-    (void)close(ntf_w);
-    (void)close(cmd_r);
-    (void)close(exf_w);
-    ntf_w = -1;
-    cmd_r = -1;
-    exf_w = -1;
-
-    uint64_t now = now_ms();
-    u->exec_pending = true;
-    u->handshake_deadline = now + (uint64_t)u->start_timeout_ms;
-    u->start_deadline = now + (uint64_t)u->start_timeout_ms;
-    u->sm.action_inflight = true; /* 等 exec 握手：真实存在的未完成动作 */
-    u->sm.group_empty = false;    /* 组里有进程，不可能是空 */
-    log_line(rt, "[%s] spawn pid=%ld argv0=%s", u->name, (long)pid, u->argv[0]);
-    rc = 0;
-out:
-    if (rc != 0) {
-        int saved = errno;
-        if (ntf_r >= 0) (void)close(ntf_r);
-        if (ntf_w >= 0) (void)close(ntf_w);
-        if (cmd_r >= 0) (void)close(cmd_r);
-        if (cmd_w >= 0) (void)close(cmd_w);
-        if (exf_r >= 0) (void)close(exf_r);
-        if (exf_w >= 0) (void)close(exf_w);
-        errno = saved;
-        log_line(rt, "[%s] spawn 失败 errno=%d", u->name, saved);
-    }
-    return rc;
-}
-#if defined(__GNUC__) && __GNUC__ >= 12 && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
-
 /* ---------- 投事件 + 执行标记 ---------- */
 
 static void dispatch_and_act(keel_rt *rt, keel_rt_unit *u, keel_event ev,
@@ -300,12 +131,12 @@ static void dispatch_and_act(keel_rt *rt, keel_rt_unit *u, keel_event ev,
     keel_outcome out = keel_dispatch(&u->sm, in);
 
     if (out.stale) {
-        log_line(rt, "[%s] 丢弃旧代际事件 ev=%d gen=%u", u->name, (int)ev, in.gen);
+        keel_rt_log(rt, "[%s] 丢弃旧代际事件 ev=%d gen=%u", u->name, (int)ev, in.gen);
         return;
     }
     if (out.start_now) {
         reset_attempt(u); /* 新开一轮：本轮事实清零，不沿用上一轮 */
-        if (spawn_unit(rt, u) != 0) {
+        if (keel_rt_spawn(rt, u) != 0) {
             /* 起不来不是"已运行"：本轮没有进程，组按"空"记；
              * 再按 EXEC_FAILED 落账，失败留在本单元里。 */
             u->sm.group_empty = true;
@@ -317,9 +148,9 @@ static void dispatch_and_act(keel_rt *rt, keel_rt_unit *u, keel_event ev,
         }
     }
     if (out.notify != KEEL_NOTIFY_NONE)
-        log_line(rt, "[%s] 通知 %s gen=%u", u->name, keel_notify_name(out.notify),
+        keel_rt_log(rt, "[%s] 通知 %s gen=%u", u->name, keel_notify_name(out.notify),
                  u->sm.attempt_gen);
-    log_state(rt, u);
+    keel_rt_log_state(rt, u);
 }
 
 /* ---------- 子进程通道 ---------- */
@@ -331,7 +162,7 @@ static void on_exec_report(keel_rt *rt, keel_rt_unit *u)
     if (r < 0) {
         if (errno == EINTR || errno == EAGAIN)
             return;
-        log_line(rt, "[%s] exec 报告读失败 errno=%d", u->name, errno);
+        keel_rt_log(rt, "[%s] exec 报告读失败 errno=%d", u->name, errno);
         close_fd(&u->exec_fd);
         return;
     }
@@ -353,7 +184,7 @@ static void on_exec_report(keel_rt *rt, keel_rt_unit *u)
     u->exec_pending = false;
     u->exec_failed_wait = true; /* fork 出来的进程还在，等它退出被收尸后再投事件 */
     u->exec_errno = code;
-    log_line(rt, "[%s] exec 失败 errno=%d，等收尸后落账", u->name, code);
+    keel_rt_log(rt, "[%s] exec 失败 errno=%d，等收尸后落账", u->name, code);
 }
 
 static void on_notify(keel_rt *rt, keel_rt_unit *u)
@@ -363,7 +194,7 @@ static void on_notify(keel_rt *rt, keel_rt_unit *u)
     if (r < 0) {
         if (errno == EINTR || errno == EAGAIN)
             return;
-        log_line(rt, "[%s] 通知通道读失败 errno=%d", u->name, errno);
+        keel_rt_log(rt, "[%s] 通知通道读失败 errno=%d", u->name, errno);
         close_fd(&u->notify_fd);
         return;
     }
@@ -397,7 +228,7 @@ static void finish_process(keel_rt *rt, keel_rt_unit *u, int wstatus)
         u->exec_failed_wait = false;
         u->sm.action_inflight = false;
         u->sm.group_empty = group_is_empty(u->pgid);
-        log_line(rt, "[%s] exec 失败的进程已收尸，落 EXEC_FAILED", u->name);
+        keel_rt_log(rt, "[%s] exec 失败的进程已收尸，落 EXEC_FAILED", u->name);
         dispatch_and_act(rt, u, KEEL_EV_EXEC_FAILED, u->exec_errno);
         return;
     }
@@ -422,7 +253,7 @@ static void finish_process(keel_rt *rt, keel_rt_unit *u, int wstatus)
                 if (sscanf(b, "EXECFAIL %d", &code) != 1)
                     code = EIO;
             }
-            log_line(rt, "[%s] 握手前即退出（判 exec 失败）wstatus=%d", u->name,
+            keel_rt_log(rt, "[%s] 握手前即退出（判 exec 失败）wstatus=%d", u->name,
                      wstatus);
             dispatch_and_act(rt, u, KEEL_EV_EXEC_FAILED, code);
             return;
@@ -447,12 +278,36 @@ static void finish_process(keel_rt *rt, keel_rt_unit *u, int wstatus)
             dispatch_and_act(rt, u, KEEL_EV_PROCS_GONE, 0);
     } else {
         u->sm.group_empty = false;
-        u->rescan_deadline = now_ms() + 50U; /* 组里还有成员：稍后再看 */
+        u->rescan_deadline = keel_rt_now_ms() + 50U; /* 组里还有成员：稍后再看 */
+    }
+}
+
+/* 收尸之前必须先处理已到达的通道事件。
+ * 否则"子进程先写 READY 再立刻退出"这种最普通的序列会变成：
+ * SIGCHLD 先到 → 在 STARTING 里收尸 → 记成启动期退出（START_FAILED），
+ * 而 READY 永远没被消费。这是顺序问题，不是概率问题。 */
+static void drain_channels(keel_rt *rt)
+{
+    for (size_t i = 0; i < rt->n; i++) {
+        keel_rt_unit *u = &rt->units[i];
+        for (int pass = 0; pass < 2; pass++) {
+            int fd = pass == 0 ? u->exec_fd : u->notify_fd;
+            if (fd < 0)
+                continue;
+            struct pollfd p = { .fd = fd, .events = POLLIN, .revents = 0 };
+            if (poll(&p, 1, 0) != 1 || p.revents == 0)
+                continue;
+            if (pass == 0)
+                on_exec_report(rt, u);
+            else
+                on_notify(rt, u);
+        }
     }
 }
 
 static void pump_children(keel_rt *rt)
 {
+    drain_channels(rt);
     for (;;) {
         int wstatus = 0;
         pid_t pid = waitpid(-1, &wstatus, WNOHANG);
@@ -485,19 +340,19 @@ static void drive_cleanup(keel_rt *rt, keel_rt_unit *u, uint64_t now)
 
     if (!u->term_sent) {
         if (kill(-u->pgid, SIGTERM) != 0 && errno != ESRCH)
-            log_line(rt, "[%s] SIGTERM 发送失败 errno=%d", u->name, errno);
+            keel_rt_log(rt, "[%s] SIGTERM 发送失败 errno=%d", u->name, errno);
         u->term_sent = true;
         u->grace_deadline = now + (uint64_t)u->stop_grace_ms;
-        log_line(rt, "[%s] 发 SIGTERM pgid=%ld", u->name, (long)u->pgid);
+        keel_rt_log(rt, "[%s] 发 SIGTERM pgid=%ld", u->name, (long)u->pgid);
         return;
     }
     if (!u->kill_sent && u->grace_deadline != 0 && now >= u->grace_deadline) {
         if (kill(-u->pgid, SIGKILL) != 0 && errno != ESRCH)
-            log_line(rt, "[%s] SIGKILL 发送失败 errno=%d", u->name, errno);
+            keel_rt_log(rt, "[%s] SIGKILL 发送失败 errno=%d", u->name, errno);
         u->kill_sent = true;
         u->grace_deadline = 0;
         u->kill_deadline = now + (uint64_t)u->kill_wait_ms;
-        log_line(rt, "[%s] 发 SIGKILL pgid=%ld", u->name, (long)u->pgid);
+        keel_rt_log(rt, "[%s] 发 SIGKILL pgid=%ld", u->name, (long)u->pgid);
         return;
     }
     if (u->kill_sent && u->kill_deadline != 0 && now >= u->kill_deadline) {
@@ -516,14 +371,14 @@ static void fire_deadlines(keel_rt *rt, uint64_t now)
         keel_rt_unit *u = &rt->units[i];
         if (u->exec_pending && u->handshake_deadline != 0 &&
             now >= u->handshake_deadline) {
-            log_line(rt, "[%s] exec 握手超时", u->name);
+            keel_rt_log(rt, "[%s] exec 握手超时", u->name);
             close_fd(&u->exec_fd);
             u->exec_pending = false;
             u->handshake_deadline = 0;
             u->sm.action_inflight = false;
             dispatch_and_act(rt, u, KEEL_EV_EXEC_FAILED, ETIMEDOUT);
             if (u->pid > 0 && kill(-u->pgid, SIGKILL) != 0 && errno != ESRCH)
-                log_line(rt, "[%s] 超时收尾 KILL 失败 errno=%d", u->name, errno);
+                keel_rt_log(rt, "[%s] 超时收尾 KILL 失败 errno=%d", u->name, errno);
         }
         if (u->sm.st == KEEL_STARTING && u->sm.proc_exists &&
             u->start_deadline != 0 && now >= u->start_deadline) {
@@ -608,10 +463,10 @@ int keel_rt_run(keel_rt *rt, unsigned max_ms)
         errno = EINVAL;
         return -1;
     }
-    uint64_t stop_at = max_ms != 0U ? now_ms() + (uint64_t)max_ms : 0;
+    uint64_t stop_at = max_ms != 0U ? keel_rt_now_ms() + (uint64_t)max_ms : 0;
 
     while (!all_terminal(rt)) {
-        uint64_t now = now_ms();
+        uint64_t now = keel_rt_now_ms();
         if (stop_at != 0 && now >= stop_at)
             return 1;
         fire_deadlines(rt, now);
@@ -624,6 +479,10 @@ int keel_rt_run(keel_rt *rt, unsigned max_ms)
         nf++;
         size_t slot_n[KEEL_RT_MAX_UNITS];
         size_t slot_e[KEEL_RT_MAX_UNITS];
+        for (size_t k = 0; k < KEEL_RT_MAX_UNITS; k++) {
+            slot_n[k] = SIZE_MAX;
+            slot_e[k] = SIZE_MAX;
+        }
         for (size_t i = 0; i < rt->n; i++) {
             slot_n[i] = SIZE_MAX;
             slot_e[i] = SIZE_MAX;
@@ -648,7 +507,7 @@ int keel_rt_run(keel_rt *rt, unsigned max_ms)
         if (r < 0) {
             if (errno == EINTR)
                 continue;
-            log_line(rt, "[manager] poll 失败 errno=%d", errno);
+            keel_rt_log(rt, "[manager] poll 失败 errno=%d", errno);
             return -1;
         }
         if (r == 0)
@@ -682,7 +541,7 @@ void keel_rt_close(keel_rt *rt)
     for (size_t i = 0; i < rt->n; i++) {
         keel_rt_unit *u = &rt->units[i];
         if (u->pid > 0 && kill(-u->pgid, SIGKILL) != 0 && errno != ESRCH)
-            log_line(rt, "[%s] close 时 KILL 失败 errno=%d", u->name, errno);
+            keel_rt_log(rt, "[%s] close 时 KILL 失败 errno=%d", u->name, errno);
         close_fd(&u->notify_fd);
         close_fd(&u->cmd_wfd);
         close_fd(&u->exec_fd);

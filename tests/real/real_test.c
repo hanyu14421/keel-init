@@ -143,6 +143,9 @@ __attribute__((noreturn))
 static void child_run(int np[2], int cp[2], int ep[2], const char *mode,
                       const char *extra)
 {
+    /* gcc-13 的 -fanalyzer 看不到 execv 会带走 3/4/5（非 CLOEXEC 的 fd 随 exec 转给 svcprobe），
+       会把"转移"报成"泄漏"。只在装好 3/4/5 这一段屏蔽这一个检查，
+       本文件其它 fd 仍受它约束；父进程侧的 fd 一条不许屏蔽。 */
     int keep[3];
     keep[0] = np[1];
     keep[1] = cp[0];
@@ -154,11 +157,18 @@ static void child_run(int np[2], int cp[2], int ep[2], const char *mode,
         }
         keep[i] = t;
     }
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 12)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
+#endif
     for (int i = 0; i < 3; i++) {
         if (dup2(keep[i], 3 + i) < 0) {
             _exit(126);
         }
     }
+#if defined(__GNUC__) && !defined(__clang__) && (__GNUC__ >= 12)
+#pragma GCC diagnostic pop
+#endif
     /* 只关 3/4/5 以外的 fd：np[1]、cp[0] 这些原始号可能正好落在 3..5 上，
        而它们此刻已经是 3/4/5 的同一对象，关掉就等于把刚装好的管道关了。 */
     int all[9];
@@ -216,7 +226,20 @@ static int spawn(struct proc *p, const char *mode, const char *extra)
     p->notify = -1;
     p->cmd = -1;
     p->execf = -1;
-    if (pipe(np) != 0 || pipe(cp) != 0 || pipe(ep) != 0) {
+    /* 逐条建，任一条失败要把已建好的关掉：半途 return 会漏 fd。 */
+    if (pipe(np) != 0) {
+        return -1;
+    }
+    if (pipe(cp) != 0) {
+        close(np[0]);
+        close(np[1]);
+        return -1;
+    }
+    if (pipe(ep) != 0) {
+        close(np[0]);
+        close(np[1]);
+        close(cp[0]);
+        close(cp[1]);
         return -1;
     }
     pid_t pid = fork();

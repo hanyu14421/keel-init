@@ -38,7 +38,7 @@ dinit 的落点判定散在三个函数里，每处各写了其中一部分：
 | `state` / `phase` | 现有字段 |
 | `had_procs`（本轮是否真的创建过进程） | 4.6 的门禁字段 |
 | `terminal.has_exit_status` / `terminal.last_exit_status` | 4.8，**只记主进程真实 wait 状态**；终态记录组只由本文件写 |
-| `terminal.stop_timed_out` / `quarantined` | 4.4（`stop_timed_out` 归终态记录，`quarantined` 仍在 `STOPPING`） |
+| `stop_timed_out` / `quarantined` | 4.4，两者都**不是**终态记录组：超时事实由停止路径在 `STOPPING` 里写（落点只读），`quarantined` 是 `STOPPING` 的标签 |
 | 重启预算（已试次数、退避档位、策略） | 现有 |
 | `sum(refs)`、`closing`、`stop_override`、`pin_stop` | 10.1 的派生输入 |
 | `pending_start` | 注 E |

@@ -158,13 +158,13 @@ socket 与 timer 的区别正在这里：**socket 连接到达是外部真实需
 
 | 代际 | 何时递增 | 校验哪些事件 |
 |---|---|---|
-| `attempt_gen` | **一次启动尝试从接受合法启动意图、进入 `STARTING` 起算**，不要求真正创建过进程：(a) 进入 `STARTING` 时递增；(b) 重启延时结束重新开始时再递增 | 进程退出、就绪通知、启动超时、停止超时——属于该轮尝试的一切 |
+| `attempt_gen` | **每次实际启动尝试开始时递增**：首次合法启动进入 `STARTING(WAIT_DEPS)` 时递增；自动重启处于 `WAIT_RESTART` 期间不递增，重启延时结束、重新进入启动准备流程时递增。依赖检查阶段即使尚未创建进程，也属于本次尝试 | 进程退出、就绪通知、启动超时、停止超时——属于该轮尝试的一切 |
 | `resource_gen` | 每次资源对象**重新 bind / 重新 arm** | 连接到达、定时到期、bind 结果——属于资源对象自身的一切 |
 | `config_gen` | 每次配置重载 | 配置回调、重载过程中产生的延迟动作 |
 
 **关键点：socket 在服务 `FAILED` 后仍保持监听，它属于单元级资源，生命周期跨越服务实例。** 连接事件只校验 `resource_gen`，**不校验 `attempt_gen`**。否则服务失败一次、尝试代际加一，之后所有新连接都被当旧事件丢掉。
 
-**`attempt_gen` 的语义是"尝试"，不是"进程实例"**，这一点必须说清：在 `WAIT_DEPS` 阶段被 `DEPS_FAILED` 取消的启动，从未创建过进程，但它的 `attempt_gen` **照样已经递增过**。这是有意的——**那一轮尝试已经作废，任何声称属于它的迟到事件（比如某个早已放弃的 fork 的完成通知）都必须被丢弃**。只有"从未进行过尝试"才不递增；"尝试过但没成功"照样递增。
+**`attempt_gen` 的语义是"一次具体启动尝试"，不是"进程实例"，也不是从启动到终态的整个生命周期。** 首次合法启动进入 `STARTING(WAIT_DEPS)` 时递增；若进入 `WAIT_RESTART`，该阶段只是退避等待，不代表新尝试已经开始，**只有 `RESTART_DELAY_ELAPSED` 使流程重新进入启动准备阶段时才递增**。在 `WAIT_DEPS` 阶段被 `DEPS_FAILED` 取消的启动，从未创建过进程，但它的 `attempt_gen` 照样递增过；该尝试已经作废，任何属于它的迟到事件都必须被丢弃。
 
 **`PROCS_GONE` 也必须带代际，并且必须过一道 `had_procs` 门禁**。这条容易漏，漏了就出两种反方向的错：
 
@@ -199,10 +199,10 @@ socket 与 timer 的区别正在这里：**socket 连接到达是外部真实需
 | 进程被信号杀死 | `SIGNAL` | 更新为信号号 | 不变 |
 | **exec 失败（从未创建进程）** | `EXEC_FAILED` | **不变，保留上一轮真实证据** | 记录 exec 的 errno |
 | 启动超时（无进程） | `START_TIMEOUT` | **不变** | 不变 |
-| 停止超时 | `STOP_TIMEOUT` | **不变** | 不变 |
+| 停止超时 | `STOP_TIMEOUT` | **仅在清理期间确实收到新的进程退出状态时更新；否则不变** | 不变 |
 | reset | `CLEARED` | **不变**（证据保留） | 不变 |
 
-**核心一条：没有新的进程退出，就不许覆盖 `last_exit_status`。** 否则会出现"`FAILED(EXEC_FAILED)` 却带着上一轮的退出码 0"，等于用不存在的新证据覆盖真实历史。exec 的错误另立 `last_exec_error`。
+**核心一条：只有真实进程退出事件才能写 `last_exit_status`，且写入的是该进程实际 wait 状态。** `reason` 记录导致本轮终止的生命周期原因，`last_exit_status` 记录真实退出事实，两者不必相同。例如 READY 超时后管理器发出 SIGKILL，最终 wait 状态应写入 `last_exit_status`，但本轮 `reason` 仍为 `START_TIMEOUT`；不能把清理动作造成的信号退出误记成独立的 `SIGNAL` 故障。exec 从未成功、没有进程退出时，退出证据保持不变，exec 错误另立 `last_exec_error`。
 
 **`last_exit_status` 允许"空"**，并且必须有一个 `has_exit_status` 布尔与之配对。原因很实在：首次启动就 exec 失败时，这个单元**从未有过退出码**——此时 `last_exit_status = 0` 会被读成"正常退出"。用一个显式的 `has_exit_status = false` 表示"从未有过真实退出"，比给它填 0 或填 -1 都诚实。
 
@@ -309,7 +309,7 @@ satisfied = f(state, type_config, reason, quarantined, closing)
 | `satisfied` | 当前可用性，派生只读 | 无人可写，转换后重算 |
 | `milestone_reached` | 历史达成事实 | 转换置位；仅配置重载清零 |
 | `quarantined` | 清理卡死标签，只读 | 只有 `transition.c` |
-| `attempt_gen` | 尝试代数 | 启动入口递增 |
+| `attempt_gen` | 具体启动尝试代数 | 首次启动进入 `WAIT_DEPS`、或重启退避结束重新开始时递增 |
 | `resource_gen` | 资源代数 | 资源重开/重整时递增 |
 | `config_gen` | 配置代数 | 重载递增 |
 | `last_exit_status` | 原始退出证据 | 仅真实进程结束时写（4.8） |
@@ -397,7 +397,7 @@ ACTIVATION = (socket_refs ≠ ∅) || timer_ref
 | `ACTIVATION` | 见 10.3 | 见 10.3 | socket 按对象计，timer 一个布尔 |
 | `INTERNAL` | 见 10.4 | 见 10.4 | 是，按持有者计数 |
 
-**只有四份全部归零，才落 `STOPPED`。**
+**在没有 `closing` 或 `stop_override` 覆盖的情况下，只有四类引用全部归零，引用计数机制才会驱动单元进入 `STOPPED`。**
 
 ### 10.3 `ACTIVATION` 是**持有**，不是"叫一声就走"
 
@@ -458,10 +458,12 @@ HOLD 语义有一个必然的循环依赖，必须先破掉：
 |---|---|
 | 只有 `MANUAL` | 撤销 `MANUAL`，置 `stop_override`，进 `STOPPING` |
 | 只有 `ACTIVATION`（典型：socket/timer 激活的常驻服务） | **允许**：清空 `socket_refs` / `timer_ref`、置 `stop_override`、进 `STOPPING`。激活的"等它跑"被用户意志否决 |
-| 有 `DEPENDENCY` | **拒绝**（"仍被 N 个依赖者需要"），与 dinit 一致：`stop` 在有活动依赖者时失败且无效果。`--force` 才执行，且此时同时撤销全部引用 |
+| 有 `DEPENDENCY` | 普通 `stop` **拒绝**（"仍被 N 个依赖者需要"）。`--force` 才允许打破依赖保持；必须先向所有直接依赖者提交 `DEPENDENCY_LOST`，让依赖者按自己的状态机停止并由其所有者路径释放 `DEPENDENCY` 引用。禁止直接把 `required_by` 计数清零 |
 | 配置了 `refuse-manual-stop` | 拒绝（只挡 `MANUAL` 来源的停止请求）；`--force` 可绕过并写审计 |
 | `quarantined` | 拒绝状态转换（可清账，状态不变，见注 F） |
 | `closing` | 拒绝（已在关闭序列中） |
+
+**引用所有权与强制停止**：引用只能由其所有者释放，`--force` 不得直接清空整个 `refs` 或把 `required_by` 归零。强制停止依赖者仍在使用的单元时，管理器必须先向这些依赖者提交 `DEPENDENCY_LOST`，依赖者进入自己的停止流程；其 `DEPENDENCY` 引用在依赖边实际解除时由依赖者所有者路径幂等释放。目标单元在这段传播期间由 `stop_override` 压住目标状态，不能因引用尚未释放而继续保持 `RUNNING`。`MANUAL` 与 `ACTIVATION` 引用按本节规则撤销；`INTERNAL` 引用不得被普通 `stop` 或 `stop --force` 伪造清零，若仍有 `INTERNAL` 持有者，必须拒绝并报告持有者，先停止/解除对应 target 或管理器内部持有关系。所有引用释放均须幂等，迟到的重复释放不得造成负计数。
 
 **`stop_override` 的清除条件（唯一且明确）**：任何**新的外部需求**到达时清除，然后按求和重算。包括：新的 `START_REQ`（任何来源）、新的 socket 连接、timer 到期、某个依赖者重新需要我。
 
@@ -512,6 +514,6 @@ HOLD 语义有一个必然的循环依赖，必须先破掉：
 13. `ACTIVATION` 是 HOLD 语义，释放点只能是**该轮生命周期结束**；`socket_refs` 按对象计、幂等；被拒的激活立即释放。早放必抖，晚放必永不停。
 14. `part-of` 不产生启动引用；`INTERNAL` 只许两个来源。
 15. 代际分三类，各校验各的；socket 事件只看 `resource_gen`，不看 `attempt_gen`。
-16. 非法事件零副作用，且必须留拒绝审计。
+16. 非法事件不得产生状态、引用、生命周期或退出证据副作用；必须留下拒绝审计（记录来源、代际与拒绝原因）。
 17. `closing` 之后全系统不可再激活；关机不允许声称"全部干净停止"。
 18. **任何 `FAILED` 必须带可追溯的失败原因与对应证据**。只有发生过真实进程退出时，才要求存在 `last_exit_status`（配 `has_exit_status`）；exec 失败、启动超时等**从未创建进程**的情形，证据是 `last_exec_error` 或超时记录，不是退出码。任何情形都**不许编造退出码**。

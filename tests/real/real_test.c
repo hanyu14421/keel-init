@@ -66,20 +66,39 @@ static long now_ms(void)
 /* 1 = 可读，0 = 超时，-1 = 出错。 */
 static int wait_readable(int fd, long ms)
 {
-    struct pollfd p;
-    p.fd = fd;
-    p.events = POLLIN;
-    p.revents = 0;
-    int r = poll(&p, 1, (int)ms);
-    if (r < 0) {
+    if (fd < 0) {
         return -1;
     }
-    return r == 0 ? 0 : 1;
+    long end = now_ms() + ms;
+    for (;;) {
+        struct pollfd p;
+        p.fd = fd;
+        p.events = POLLIN;
+        p.revents = 0;
+        long left = end - now_ms();
+        if (left < 0) {
+            left = 0;
+        }
+        int r = poll(&p, 1, (int)left);
+        if (r == 0) {
+            return 0;
+        }
+        if (r > 0) {
+            return 1;
+        }
+        if (errno != EINTR) {
+            return -1;
+        }
+        /* poll 不随 SA_RESTART 重启：被 SIGCHLD 打断就按剩余时间重来。 */
+    }
 }
 
 /* 1 = 读到一行（去掉换行），0 = EOF，-1 = 超时或出错。 */
 static int read_line(int fd, char *buf, size_t cap)
 {
+    if (fd < 0 || cap < 2U) {
+        return -1;
+    }
     size_t used = 0U;
     long end = now_ms() + g_deadline;
     while (used + 1U < cap) {
@@ -118,9 +137,11 @@ static int read_line(int fd, char *buf, size_t cap)
     return -1;
 }
 
-/* 子进程侧：把三条管道的端装到 3/4/5，再 exec svcprobe。 */
-static void child_setup(int np[2], int cp[2], int ep[2], const char *mode,
-                        const char *extra)
+/* 子进程侧：把三条管道的端装到 3/4/5，再 exec svcprobe。
+ * noreturn 是事实（exec 成功或 _exit），也让静态分析看到"这条路径到不了父进程代码"。 */
+__attribute__((noreturn))
+static void child_run(int np[2], int cp[2], int ep[2], const char *mode,
+                      const char *extra)
 {
     int keep[3];
     keep[0] = np[1];
@@ -203,8 +224,7 @@ static int spawn(struct proc *p, const char *mode, const char *extra)
         return -1;
     }
     if (pid == 0) {
-        child_setup(np, cp, ep, mode, extra);
-        _exit(126);
+        child_run(np, cp, ep, mode, extra);
     }
     close(np[1]);
     close(cp[0]);
@@ -480,7 +500,11 @@ static void rt06_echild(void)
     await_exec(&q);
     CHECK(await_ready(&q, NULL) == 0);
     char one = 0;
-    CHECK(read(rp[0], &one, 1) == 1); /* 别的收尸人已经动手了 */
+    int rr = wait_readable(rp[0], g_deadline); /* 有截止时间：等不到就是这条构造没成立 */
+    CHECK(rr == 1);
+    if (rr == 1) {
+        CHECK(read(rp[0], &one, 1) == 1); /* 别的收尸人已经动手了 */
+    }
     CHECK(g_handler_reaped == 1);
     CHECK(q.has_status == 0);         /* 我们没记到任何收尸 */
     errno = 0;
@@ -510,8 +534,23 @@ static void rt06_echild(void)
     CHECK(c3 == EC_OWNERSHIP);
 }
 
+static void watchdog(int sig)
+{
+    (void)sig;
+    const char msg[] = "WATCHDOG: real_test 卡在某一步（见上一条 RT 标题）\n";
+    (void)!write(1, msg, sizeof msg - 1U);
+    _exit(99);
+}
+
 int main(int argc, char **argv)
 {
+    setvbuf(stdout, NULL, _IOLBF, 0U);
+    struct sigaction wa;
+    memset(&wa, 0, sizeof wa);
+    wa.sa_handler = watchdog;
+    if (sigaction(SIGALRM, &wa, NULL) == 0) {
+        (void)alarm(40); /* 总看门狗：任何等待都有截止时间，这里只兜底 */
+    }
     if (argc < 2) {
         fprintf(stderr, "用法: real_test <svcprobe 路径>\n");
         return 2;

@@ -103,11 +103,13 @@ STOPPING 侧  SIGTERM_SENT   SIGKILL_SENT   WAIT_PROCS_GONE
 
 落 `STOPPED` 必须同时满足：无存活进程、cgroup 已空（若启用）、无正在执行的生命周期动作、无待处理的内部延迟任务。
 
-**推论一：不许 `RUNNING → STOPPED` 直跳。** 运行中异常退出，一律先过 `STOPPING` 清干净，再落 `STOPPED`（视图自然是 `FAILED`）。唯一例外：
+**推论一：不许 `RUNNING → STOPPED` 直跳。** 运行中异常退出，一律先过 `STOPPING` 清干净，再落 `STOPPED`（视图自然是 `FAILED`）。准许的**直通路径**只有一条：
 
 ```
-STARTING → STOPPED   仅限 exec 从未成功（根本没有进程可清），且视图为 FAILED
+STARTING → STOPPED   前提：本轮尚未创建任何被跟踪进程（没有东西可清）
 ```
+
+`EXEC_FAILED` 只是这条路上的一种落点（视图为 `FAILED`），**不是唯一允许的落点**。同样合法的还有 `USER_STOP`（注 G 的取消启动）、`PART_OF_STOP`、`MANAGER_SHUTDOWN`——它们都无需清理，落点 `reason` 由**触发取消的那个事件**决定。把例外写成"仅限 exec 失败"会直接把矩阵里三行合法转换判成非法。
 
 **推论二：没有任何路径可以靠"超时"伪造终态。** 超时只意味着"停止等待"，不意味着"清理完成"。死掉的进程不会因为等够了时间就变成不存在——见 4.4。
 
@@ -358,8 +360,9 @@ satisfied = f(state, type_config, reason, quarantined, closing)
 | `stop_timed_out` | 本轮停止已超时 | 停止超时时置位；新尝试清零 |
 | `stop_override` | 用户显式停止意图 | `stop` 置位；新外部需求清除（10.6） |
 | `pin_start` | 钉在运行态（dinit `pinned_started`）：期望态为 `STOPPED` 也拒绝停止 | `start --pin` 置位；只有 `unpin` 与关机时清除 |
-| `pin_stop` | 钉在停止态（dinit `pinned_stopped`）：期望态为 `STARTED` 也拒绝启动 | `stop --pin`、`PART_OF_STOP` 置位；`unpin` / `start --unpin` / 父级重启 / 关机清除 |
-| `pin_src` | `pin_stop` 的来源标签（`USER` 或 `PART_OF:<父名>`），只用于配对解除与审计 | 置位时写，解除时清 |
+| `pin_stop` | **派生**：`user_pin_stop \|\| part_of_pins ≠ ∅`。钉在停止态（dinit `pinned_stopped`）：期望态为 `STARTED` 也拒绝启动 | 无人直接写，由下面两行算出 |
+| `user_pin_stop` | 用户 `stop --pin` 置的那一份 | `stop --pin` 置位；`unpin` / `start --unpin` / 关机清除 |
+| `part_of_pins` | **集合**：哪些父级正在钉我，每个父一份，多父级叠加（`P1`、`P2` 各一份） | 父级 `PART_OF_STOP` 时加入；该父被受理 `START_REQ` 时只移除它自己那份；`unpin` / 关机清空 |
 | `dept_pin_start` | 派生：任一硬依赖者 `pin_start` 时我被动钉住，沿 `depends-on` 传递 | 无人直接写，由依赖图重算（dinit `dept_pinned_started`） |
 | `pending_start` | 停止期间已受理、待兑现的启动意图 | `STOPPING` 收到 `START_REQ` 时置位；`PROCS_GONE` 处理完毕清除 |
 | `had_procs` | 本轮是否创建过进程 | 每次尝试起点清零，创建首个进程时置位 |
@@ -446,7 +449,7 @@ ACTIVATION = (socket_refs ≠ ∅) || timer_ref
 |---|---|---|---|
 | `closing` | 无（我们新增） | 期望态恒为 `STOPPED`，且拒绝一切启动 | 不解除，直到进程结束 |
 | `stop_override` | `bring_down`（`stop(true)`） | 期望态强制 `STOPPED`，无视剩余 `refs` | 任何新外部需求（10.6） |
-| `pin_stop` | `pinned_stopped` | 期望态可以是 `STARTED`，但**拒绝启动转换** | `unpin`、`start --unpin`、父级重新启动（10.7）、关机强解 |
+| `pin_stop` | `pinned_stopped` | 期望态可以是 `STARTED`，但**拒绝启动转换**；跨越 `STOPPED` 持续存在 | `unpin`、`start --unpin`、**每个父各自重启**（10.7）、关机强解 |
 | `pin_start` | `pinned_started` | 期望态可以是 `STOPPED`，但**拒绝停止转换** | `unpin`、关机强解 |
 | `dept_pin_start` | `dept_pinned_started` | 派生：任一硬依赖者 `pin_start` 时我被动 `pin_start`，沿 `depends-on` 传递 | 随那个依赖者 `unpin` 自动解除 |
 
@@ -564,7 +567,7 @@ HOLD 语义有一个必然的循环依赖，必须先破掉：
 | 来源 | 路径 | 是否置 `stop_override` |
 |---|---|---|
 | 依赖失效 | `DEPS_FAILED` → `DEPENDENCY_LOST` 停止（依赖者自己发起） | 否 |
-| `part-of` 父级停止 | `PART_OF_STOP`（10.7），用 `pin_stop`（`pin_src = PART_OF:<父>`） | 否 |
+| `part-of` 父级停止 | `PART_OF_STOP`（10.7），用 `pin_stop` 的 `part_of_pins` 集合（每个父一份） | 否 |
 | 引用归于零 | `INTERNAL_RELEASE` / 激活释放后的求和（10.4），**不是停止授权** | 否 |
 | 管理器关闭 | `MANAGER_SHUTDOWN`（10.8），由 `closing` 压住 | 否 |
 
@@ -578,14 +581,16 @@ HOLD 语义有一个必然的循环依赖，必须先破掉：
 
 照 dinit 的解法：**强制停（清显式启动）+ `pin_stop`**。规则：
 
-1. 收到 `PART_OF_STOP` → 按 10.6 的 `--force` 语义处理（清该单元 `MANUAL`、期望态压 `STOPPED`、按 dinit 的 `forced_stop()` 向它的直接依赖者传播 `DEPENDENCY_LOST`），**并且**置 `pin_stop`、`pin_src = PART_OF:<父>`；不置 `stop_override`；
+1. 收到 `PART_OF_STOP` → 按 10.6 的 `--force` 语义处理（清该单元 `MANUAL`、期望态压 `STOPPED`、按 dinit 的 `forced_stop()` 向它的直接依赖者传播 `DEPENDENCY_LOST`），**并且**把该父加进 `part_of_pins`（集合，每个父一份）；不置 `stop_override`；
 2. 有进程 → 进 `STOPPING`（本轮成因 `reason = PART_OF_STOP`）；`exec` 未成功 → 取消启动落 `STOPPED`；
 3. `pin_stop` 期间，账上剩下的引用（典型是 socket 的 `ACTIVATION`）**一律叫不醒它**——这就是 dinit 的 `STOPPED / STARTED` 那一格，不是我们发明的优先级；
 4. 解除只有三条路径，**没有"需求到达自动解除"这一条**：
-   - 用户显式 `unpin`；
-   - 用户 `start --unpin`（"这一次我明确要它跑"，一次性显式动作）；
-   - **配对解除**：那个父 P 收到被受理的 `START_REQ`（或自己被 `reset`）时，解除它给子置的 `pin_stop`；父没重启就一直钉着。
-5. 落 `STOPPED` 时 `pin_stop` 一并清除（终态不该带着一个"不许启动"的闸门，否则 `--check` 与 `start` 的行为会和终态自相矛盾）。
+   - 用户显式 `unpin`（清掉用户那份与**全部** `part_of_pins`）；
+   - 用户 `start --unpin`（"这一次我明确要它跑"，一次性显式动作，同样清全部）；
+   - **配对解除**：那个父 P 收到被受理的 `START_REQ` 时，**只从 `part_of_pins` 里移除它自己那一份**；父没重启就一直钉着。多父级因此天然成立：`P1`、`P2` 都停过，`P1` 重启只解 `P1` 的份，`P2` 的仍然压着。
+   
+   **`reset` 不解除任何 pin**：`reset` 只清失败台账，不代表父重新运行。父还 `STOPPED` 却因 `reset` 解了子的锁，子会被旧 `ACTIVATION` 当场拉起来——这正是 `pin` 要防的事。
+5. **`pin_stop` 跨越 `STOPPING` 与 `STOPPED` 持续存在**，这正是 dinit `pinned_stopped` 的全部意义（`STOPPED / STARTED` 那一格）。**绝不允许"落终态就顺手清 pin"**——一清，账上剩下的 `ACTIVATION` 立刻把服务拉回来，前面所有功夫白做。落 `FAILED` 视图（仍是 `STOPPED` + 失败 `reason`）时同样保留：此时 `start` 依旧回 `PINNEDSTOPPED`，先 `unpin` 再谈启动。
 
 于是"P 停 C 也停、旧账叫不醒它、P 起来（或人明确说要跑）才恢复"三件事同时成立，`part-of` 不会变成永久禁令，也不会变成"爹一停儿子自己爬起来"。
 

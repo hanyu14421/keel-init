@@ -5,7 +5,7 @@
 /* 12. reset：TERM 拒绝，SETTLED 放行 */
 void t_reset_gate(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     keel_outcome o;
 
     step(&u, ev(KEEL_EV_START_REQ));

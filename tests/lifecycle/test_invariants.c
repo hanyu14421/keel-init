@@ -261,6 +261,20 @@ static void t_single_violations(void)
     m = keel_check_invariants(&u);
     CHECK(m == KEEL_INV_EXITSTATUS);
 
+    /* I10：信号号超出有效范围（0x89 = bit7 + 9，低 7 位 9 但整体 137 > 64） */
+    u = init_unit();
+    u.has_exit_status = true;
+    u.exit_status = 0x89;
+    m = keel_check_invariants(&u);
+    CHECK(m == KEEL_INV_EXITSTATUS);
+
+    /* I10：bit7 单独置位（自定义编码不承载 core dump，bit7 必须为 0） */
+    u = init_unit();
+    u.has_exit_status = true;
+    u.exit_status = 0x80;
+    m = keel_check_invariants(&u);
+    CHECK(m == KEEL_INV_EXITSTATUS);
+
     /* I10：没有证据却留着非零退出值 */
     u = init_unit();
     u.exit_status = 256;

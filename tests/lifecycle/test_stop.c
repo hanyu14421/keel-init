@@ -5,7 +5,7 @@
 /* 4. 正常生命周期：RUNNING -> STOPPING 发 PLANNED_STOP -> STOPPED */
 void t_normal_stop(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     keel_outcome o;
 
     step(&u, ev(KEEL_EV_START_REQ));
@@ -36,7 +36,7 @@ void t_normal_stop(void)
 /* 7. STOPPING 期间自身异常：cause 不变，只写退出证据 */
 void t_stopping_exception_keeps_cause(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
 
     step(&u, ev(KEEL_EV_START_REQ));
     step(&u, ev(KEEL_EV_PROC_CREATED));
@@ -57,7 +57,7 @@ void t_stopping_exception_keeps_cause(void)
 /* 8. 清理明确失败：STOPPING -> FAILED(clear=FAILED, TERMINATING)，cause 不变 */
 void t_stop_failed(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     keel_outcome o;
 
     step(&u, ev(KEEL_EV_START_REQ));
@@ -77,7 +77,7 @@ void t_stop_failed(void)
 /* 17. STOPPING + 超时 + 扫描发现干净：必须与 PROCS_GONE 同落点（P1） */
 void t_stopping_timeout_scan(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     keel_outcome o;
 
     step(&u, ev(KEEL_EV_START_REQ));
@@ -102,7 +102,7 @@ void t_stopping_timeout_scan(void)
 /* 18. STOPPING 期间非零/信号退出：退出证据必须落全（P1） */
 void t_stopping_exit_evidence(void)
 {
-    keel_unit a; keel_unit_init(&a);
+    keel_unit a = fresh();
     step(&a, ev(KEEL_EV_START_REQ));
     step(&a, ev(KEEL_EV_PROC_CREATED));
     step(&a, ev(KEEL_EV_READY));
@@ -111,7 +111,7 @@ void t_stopping_exit_evidence(void)
     CHECK(a.has_exit_status);
     CHECK(a.exit_status == (3 << 8));
 
-    keel_unit b; keel_unit_init(&b);
+    keel_unit b = fresh();
     step(&b, ev(KEEL_EV_START_REQ));
     step(&b, ev(KEEL_EV_PROC_CREATED));
     step(&b, ev(KEEL_EV_READY));

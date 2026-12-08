@@ -6,6 +6,7 @@
 /* 退出证据编码：正常退出 code 放在 8..15 位；信号号放在低 7 位。 */
 #define KEEL_WSTATUS_CODE_BITS 0xff00
 #define KEEL_WSTATUS_SIG_MASK  0x7f
+#define KEEL_WSTATUS_SIG_MAX   64   /* Linux 最大信号号（SIGRTMAX） */
 
 static bool inv_exit_status(const keel_unit *u)
 {
@@ -13,9 +14,13 @@ static bool inv_exit_status(const keel_unit *u)
         return u->exit_status == 0;
     if (u->exit_status < 0)
         return false;
-    if ((u->exit_status & KEEL_WSTATUS_SIG_MASK) != 0)
-        return u->exit_status <= KEEL_WSTATUS_SIG_MASK; /* 信号路径：只有信号号 */
-    return (u->exit_status & ~KEEL_WSTATUS_CODE_BITS) == 0; /* 正常路径：只有退出码 */
+    /* 自定义 wstatus，不是完整 wait status：bit7 不承载 core dump，恒为 0。
+     * 信号路径：低 7 位是信号号，有效范围 1..KEEL_WSTATUS_SIG_MAX（0 表示"没有信号"，
+     * 与 PROC_EXIT_SIG 事件语义矛盾）；正常路径：只剩 8..15 位的退出码。 */
+    if ((u->exit_status & KEEL_WSTATUS_SIG_MASK) != 0) {
+        return u->exit_status >= 1 && u->exit_status <= KEEL_WSTATUS_SIG_MAX;
+    }
+    return (u->exit_status & ~KEEL_WSTATUS_CODE_BITS) == 0;
 }
 
 unsigned keel_check_invariants(const keel_unit *u)

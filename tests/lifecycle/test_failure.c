@@ -5,7 +5,7 @@
 /* 5. 自身失败：RUNNING 进程非 0 退出 -> FAILED(TERM, SELF_FAILURE) -> SETTLED */
 void t_self_failure(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     keel_outcome o;
 
     step(&u, ev(KEEL_EV_START_REQ));
@@ -28,7 +28,7 @@ void t_self_failure(void)
 /* 6. 依赖失效：先 STOPPING，清理超时落 FAILED(cause 不变、clear=TIMEOUT) */
 void t_dependency_lost_timeout(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     keel_outcome o;
 
     step(&u, ev(KEEL_EV_START_REQ));
@@ -55,7 +55,7 @@ void t_dependency_lost_timeout(void)
 /* 9. 收敛只一次：回调与扫描都发现 settled */
 void t_settle_twice(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     keel_outcome o1, o2, o3;
 
     step(&u, ev(KEEL_EV_START_REQ));
@@ -84,7 +84,7 @@ void t_settle_twice(void)
 /* 15. is_settled() 的反例：进程 0、cgroup 0、但异步动作还在跑 */
 void t_settled_predicate(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     u.proc_exists = false;
     u.group_empty = true;
     u.action_inflight = false;
@@ -107,7 +107,7 @@ void t_settled_predicate(void)
 /* 19. 决算标志必须绑定 attempt_gen（P1） */
 void t_decide_binds_generation(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
 
     step(&u, ev(KEEL_EV_START_REQ));
     step(&u, ev(KEEL_EV_PROC_CREATED));

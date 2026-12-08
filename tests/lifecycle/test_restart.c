@@ -5,7 +5,7 @@
 /* 13. 启动失败后不自动重启，即便重启策略与预算都允许 */
 void t_no_auto_restart_after_start_failure(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     u.restart_allowed = true;
     u.budget_ok = true;
 
@@ -19,7 +19,7 @@ void t_no_auto_restart_after_start_failure(void)
 /* 16. FAILED(SETTLED) + START_REQ：立刻开门（P0） */
 void t_failed_settled_start(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     keel_outcome o;
 
     step(&u, ev(KEEL_EV_START_REQ));

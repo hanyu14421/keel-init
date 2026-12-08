@@ -5,7 +5,7 @@
 /* 1. STARTING + stop 被拒 + 启动失败：cause 是失败事件、不发通知、无 pending_start */
 void t_starting_stop_declined_then_exec_fail(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     keel_outcome o;
 
     (void)step(&u, ev(KEEL_EV_START_REQ)); /* refs 0 -> 1：这里不关心返回值 */
@@ -33,7 +33,7 @@ void t_starting_stop_declined_then_exec_fail(void)
 /* 2. STARTING + stop 被受理、进程已创建 -> FAILED(USER_STOP, TERMINATING) */
 void t_starting_stop_accepted_with_proc(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     keel_outcome o;
 
     step(&u, ev(KEEL_EV_START_REQ));
@@ -60,7 +60,7 @@ void t_starting_stop_accepted_with_proc(void)
 /* 3. STARTING + stop 被受理、进程尚未创建 -> STOPPED(USER_STOP) */
 void t_starting_stop_accepted_no_proc(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     step(&u, ev(KEEL_EV_START_REQ));
     step(&u, ev(KEEL_EV_STOP_REQ));
     CHECK(u.st == KEEL_STOPPED);
@@ -72,14 +72,14 @@ void t_starting_stop_accepted_no_proc(void)
 /* 14. 启动超时：无进程 -> SETTLED；有进程 -> TERMINATING */
 void t_start_timeout_both(void)
 {
-    keel_unit a; keel_unit_init(&a);
+    keel_unit a = fresh();
     step(&a, ev(KEEL_EV_START_REQ));
     step(&a, ev(KEEL_EV_START_TIMEOUT));
     CHECK(a.st == KEEL_FAILED);
     CHECK(a.sub == KEEL_SETTLED);
     CHECK(a.cause == KEEL_CAUSE_START_TIMEOUT);
 
-    keel_unit b; keel_unit_init(&b);
+    keel_unit b = fresh();
     step(&b, ev(KEEL_EV_START_REQ));
     step(&b, ev(KEEL_EV_PROC_CREATED));
     step(&b, ev(KEEL_EV_START_TIMEOUT));

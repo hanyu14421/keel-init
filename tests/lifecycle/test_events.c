@@ -5,7 +5,7 @@
 /* 10. 旧代际迟到事件：整条丢弃 */
 void t_stale_generation(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     keel_outcome o;
 
     step(&u, ev(KEEL_EV_START_REQ));
@@ -17,7 +17,7 @@ void t_stale_generation(void)
     CHECK(!o.stale);
 
     /* 造一个新代际，再送旧代际事件 */
-    keel_unit v; keel_unit_init(&v);
+    keel_unit v = fresh();
     step(&v, ev(KEEL_EV_START_REQ));
     step(&v, ev(KEEL_EV_START_REQ));
     step(&v, ev(KEEL_EV_STOP_REQ));
@@ -29,7 +29,7 @@ void t_stale_generation(void)
 /* 11. pending_start 只排队，不授权；兑现与 reset 过同一道门 */
 void t_pending_start_gate(void)
 {
-    keel_unit u; keel_unit_init(&u);
+    keel_unit u = fresh();
     keel_outcome o;
 
     step(&u, ev(KEEL_EV_START_REQ));

@@ -169,7 +169,7 @@ CI 增加一步：测试进程设 `KEEL_TRACE=<tmp>` 时导出 trace 并与 gold
 - **I7** `decided_at_gen <= attempt_gen`，且 `sub == SETTLED` ⇒ `decided_at_gen == attempt_gen`。依据 `FAILED.md 4.6`。
 - **I8** `notified_gen <= attempt_gen`，且 `notified_gen != 0` ⇒ `satisfied == false`。依据 `FAILED.md 4.5`。
 - **I9** `satisfied` ⇒ 状态必须是 `RUNNING`。依据 `STATE.md`：`satisfied` 只在 `RUNNING` 为真；离开可用态那一刻就翻 `false`。oneshot 成功退出落 `STOPPED` 时 `satisfied` 也是 `false`，所以不加 oneshot 例外。
-- **I10** 退出证据编码合法：无证据 ⇒ `exit_status == 0`；有证据 ⇒ 低 7 位非零时只能是信号号，低 7 位为零时只能是 `(code << 8)`。依据 `FAILED.md 2.3` 与 `keel_input.payload` 的三条写入路径。
+- **I10** 退出证据编码合法。三个细节写清：①信号证据与退出码证据不允许被混合解释（低 7 位与 8..15 位不许同时有值）；②信号号必须落在有效范围 `1..64`（Linux `SIGRTMAX`）；③8..15 位的退出码必须符合三条实际写入路径的约定，即 `(payload & 0xff) << 8`，不引入其它位。**第 7 位（`0x80`）的裁定**：`keel_input.payload` **不是**完整 wait status，代码三处写入都写 `payload & 0x7f`（信号）或 `(payload & 0xff) << 8`（退出码），bit7 一律被丢弃，因此它不承载 core dump 语义，**自定义编码里恒为 0**；检查器据此把 bit7 置位判为非法，不机械套用传统 wait status 规则，也不留下未定义位。依据 `FAILED.md 2.3` 与 `keel_lifecycle.c` 三处写入点（`:342`、`:392`、`:444`）。
 - **I11** `pending_start` ⇒ 状态 ∈ {`STOPPING`, `FAILED`}。依据注 L。
 - **I12** `stop_override` ⇒ 状态 ∈ {`STOPPED`, `STOPPING`, `FAILED`}。依据 `STATE-MATRIX.md` 的 `STOPPED + STOP_REQ` 一格：停着的单元也会记下"已受理的停止请求"这一事实，所以 `STOPPED` 是合法取值。
 - **I13** `attempt_gen == 0` ⇒ `cause == NONE` ∧ `phase == NONE` ∧ `decided_at_gen == 0` ∧ `notified_gen == 0` ∧ `!ever_satisfied`。依据注 M。
@@ -181,6 +181,13 @@ CI 增加一步：测试进程设 `KEEL_TRACE=<tmp>` 时导出 trace 并与 gold
 - `const char *keel_inv_str(unsigned bit)` 返回稳定编号与一句话说明；未知位返回 `"unknown"`。
 - `unsigned keel_inv_count(void)` 返回 14，供自检遍历。
 - 纯读：不写任何字段，不修复，不转状态，不调用 `keel_dispatch()`。
+
+### 11.2b `fresh()` 的实际接线
+
+- 六个场景文件里 22 个 `keel_unit u; keel_unit_init(&u);` 全部改为 `keel_unit u = fresh();`（含 `a`/`b`/`v` 三个多单元场景），入口唯一化。
+- `fresh()` 初始化后立刻检查初始帧，违反即报「场景名 + step 0 + 编号」。
+- 执行顺序与 golden 格式未动：`fresh()` 不写 trace，接线前后 `tests/golden/lifecycle-19.trace` md5 不变（`5fd87efbaa51bcdf132035f3ef6f6bc2`）。
+- **唯一无法走 `fresh()` 的地方**及其原因：`tests/lifecycle/test_invariants.c` 里的 `init_unit()`。它是检查器自测，要构造状态机永远走不到的非法帧，且该可执行不链接 `harness.c`（`fresh()` 依赖 harness 的全局场景名与失败计数）。它的初始帧单独检查：`t_legal_frames()` 第一项就是 `keel_check_invariants(&u) == 0`。
 
 ### 11.3 harness 接线
 

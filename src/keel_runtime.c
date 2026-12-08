@@ -27,7 +27,8 @@
 #define FD_CMD 4
 #define FD_EXEC 5
 
-static void log_line(keel_rt *rt, const char *fmt, ...);
+static void log_line(keel_rt *rt, const char *fmt, ...)
+    __attribute__((format(printf, 2, 3)));
 
 static uint64_t now_ms(void)
 {
@@ -202,43 +203,67 @@ static void child_side(char *const *argv, int *fds, size_t nfds)
     _exit(127);
 }
 
-/* 成功返回 0；失败返回 -1 并把 errno 留住（单元级错误，不杀管理器）。 */
+/* 成功返回 0；失败返回 -1 并把 errno 留住（单元级错误，不杀管理器）。
+ *
+ * 静态分析说明：gcc-13 的 -fanalyzer 无法跟踪"fd 所有权跨 fork 转移"，
+ * 会把 child 分支里 dup2/close 之后的端点在函数末尾报成 fd leak（同一处告警在
+ * tests/real/real_test.c 里已按 §7 S-1…S-5 的条件做过局部屏蔽）。这里同样只压
+ * 这一条诊断、只覆盖这一个函数体、只在 GCC≥12 且非 clang 时生效；
+ * clang / gcc<12 照常分析；本函数的 fd 移交逻辑一旦改动必须复审这条屏蔽。
+ */
+#if defined(__GNUC__) && __GNUC__ >= 12 && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wanalyzer-fd-leak"
+#endif
 static int spawn_unit(keel_rt *rt, keel_rt_unit *u)
 {
+    int ntf_r = -1, ntf_w = -1;
+    int cmd_r = -1, cmd_w = -1;
+    int exf_r = -1, exf_w = -1;
+    int rc = -1;
     int ntf[2] = { -1, -1 };
     int cmd[2] = { -1, -1 };
     int exf[2] = { -1, -1 };
-    int all[6] = { -1, -1, -1, -1, -1, -1 };
-    int rc = -1;
 
     if (pipe2(ntf, O_CLOEXEC) != 0)
         goto out;
+    ntf_r = ntf[0];
+    ntf_w = ntf[1];
     if (pipe2(cmd, O_CLOEXEC) != 0)
         goto out;
+    cmd_r = cmd[0];
+    cmd_w = cmd[1];
     if (pipe2(exf, O_CLOEXEC) != 0)
         goto out;
-
-    all[0] = ntf[0];
-    all[1] = ntf[1];
-    all[2] = cmd[0];
-    all[3] = cmd[1];
-    all[4] = exf[0];
-    all[5] = exf[1];
+    exf_r = exf[0];
+    exf_w = exf[1];
 
     pid_t pid = fork();
     if (pid < 0)
         goto out;
-    if (pid == 0)
-        child_side(u->argv, all, 6U);
+    if (pid == 0) {
+        int fds[6];
+        fds[0] = ntf_r;
+        fds[1] = ntf_w;
+        fds[2] = cmd_r;
+        fds[3] = cmd_w;
+        fds[4] = exf_r;
+        fds[5] = exf_w;
+        child_side(u->argv, fds, 6U);
+    }
 
+    /* 父侧只留三个读/写端，其余立刻关掉（不留到 out 分支之外）。 */
     u->pid = pid;
     u->pgid = pid;
-    u->notify_fd = ntf[0];
-    u->cmd_wfd = cmd[1];
-    u->exec_fd = exf[0];
-    (void)close(ntf[1]);
-    (void)close(cmd[0]);
-    (void)close(exf[1]);
+    u->notify_fd = ntf_r;
+    u->cmd_wfd = cmd_w;
+    u->exec_fd = exf_r;
+    (void)close(ntf_w);
+    (void)close(cmd_r);
+    (void)close(exf_w);
+    ntf_w = -1;
+    cmd_r = -1;
+    exf_w = -1;
 
     uint64_t now = now_ms();
     u->exec_pending = true;
@@ -251,15 +276,20 @@ static int spawn_unit(keel_rt *rt, keel_rt_unit *u)
 out:
     if (rc != 0) {
         int saved = errno;
-        for (int i = 0; i < 6; i++) {
-            if (all[i] >= 0)
-                (void)close(all[i]);
-        }
+        if (ntf_r >= 0) (void)close(ntf_r);
+        if (ntf_w >= 0) (void)close(ntf_w);
+        if (cmd_r >= 0) (void)close(cmd_r);
+        if (cmd_w >= 0) (void)close(cmd_w);
+        if (exf_r >= 0) (void)close(exf_r);
+        if (exf_w >= 0) (void)close(exf_w);
         errno = saved;
         log_line(rt, "[%s] spawn 失败 errno=%d", u->name, saved);
     }
     return rc;
 }
+#if defined(__GNUC__) && __GNUC__ >= 12 && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 /* ---------- 投事件 + 执行标记 ---------- */
 

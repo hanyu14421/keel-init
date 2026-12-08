@@ -105,6 +105,11 @@ static void rt11(char *probe)
     CHECK(keel_rt_start(&rt, "a") == 0);
 
     const keel_rt_unit *u = unit(&rt, "a");
+    CHECK(u != NULL);
+    if (u == NULL) {
+        keel_rt_close(&rt);
+        return;
+    }
     uint64_t end = now_ms() + 3000;
     while (now_ms() < end && !is_settled_or_stopped(u))
         (void)keel_rt_run(&rt, 20);
@@ -130,6 +135,11 @@ static void rt12(char *probe)
     CHECK(keel_rt_run(&rt, 0) == 0); /* 还没启动：全部已经是终态 */
     CHECK(keel_rt_start(&rt, "b") == 0);
     const keel_rt_unit *u = unit(&rt, "b");
+    CHECK(u != NULL);
+    if (u == NULL) {
+        keel_rt_close(&rt);
+        return;
+    }
     uint64_t end = now_ms() + 3000;
     while (now_ms() < end && !is_settled_or_stopped(u))
         (void)keel_rt_run(&rt, 20);
@@ -157,6 +167,11 @@ static void rt13(char *probe)
     CHECK(keel_rt_init(&rt, sp, 1, g_log) == 0);
     CHECK(keel_rt_start(&rt, "c") == 0);
     const keel_rt_unit *u = unit(&rt, "c");
+    CHECK(u != NULL);
+    if (u == NULL) {
+        keel_rt_close(&rt);
+        return;
+    }
     uint64_t end = now_ms() + 3000;
     while (now_ms() < end && !is_settled_or_stopped(u))
         (void)keel_rt_run(&rt, 20);
@@ -180,6 +195,11 @@ static void rt14(char *probe)
     CHECK(keel_rt_init(&rt, sp, 1, g_log) == 0);
     CHECK(keel_rt_start(&rt, "d") == 0);
     const keel_rt_unit *u = unit(&rt, "d");
+    CHECK(u != NULL);
+    if (u == NULL) {
+        keel_rt_close(&rt);
+        return;
+    }
 
     uint64_t end = now_ms() + 3000;
     while (now_ms() < end && u->sm.st != KEEL_RUNNING)
@@ -217,6 +237,12 @@ static void rt15(char *probe)
     CHECK(r == 0); /* 0 = 全部终结（管理端没有被单元的错误带走） */
     const keel_rt_unit *b = unit(&rt, "bad");
     const keel_rt_unit *g = unit(&rt, "good");
+    CHECK(b != NULL);
+    CHECK(g != NULL);
+    if (b == NULL || g == NULL) {
+        keel_rt_close(&rt);
+        return;
+    }
     CHECK(b->sm.st == KEEL_FAILED && b->sm.sub == KEEL_SETTLED);
     CHECK(b->sm.cause == KEEL_CAUSE_EXEC_FAILED);
     CHECK(g->sm.st == KEEL_STOPPED);
@@ -236,6 +262,11 @@ static void rt16(void)
     CHECK(keel_rt_init(&rt, sp, 1, g_log) == 0);
     CHECK(keel_rt_start(&rt, "slow") == 0);
     const keel_rt_unit *u = unit(&rt, "slow");
+    CHECK(u != NULL);
+    if (u == NULL) {
+        keel_rt_close(&rt);
+        return;
+    }
 
     uint64_t end = now_ms() + 4000;
     while (now_ms() < end && !is_settled_or_stopped(u))
@@ -261,6 +292,11 @@ static void rt17(char *probe)
     CHECK(keel_rt_init(&rt, sp, 1, g_log) == 0);
     CHECK(keel_rt_start(&rt, "stubborn") == 0);
     const keel_rt_unit *u = unit(&rt, "stubborn");
+    CHECK(u != NULL);
+    if (u == NULL) {
+        keel_rt_close(&rt);
+        return;
+    }
 
     uint64_t end = now_ms() + 3000;
     while (now_ms() < end && u->sm.st != KEEL_RUNNING)

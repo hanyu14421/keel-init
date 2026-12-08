@@ -1,0 +1,15 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: line limit
+        run: sh scripts/check_lines.sh
+      - name: configure
+        run: meson setup build
+      - name: build
+        run: ninja -C build
+      - name: test
+        run: meson test -C build --print-errorlogs

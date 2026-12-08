@@ -139,6 +139,11 @@
   策略 `NONE` 不重启、退避期间 stop 撤销）；`tests/helpers/svcprobe.c` 增 `flaky` 模式。
   状态机侧增场景 44 `t_failed_restart_req`，golden 改名 `tests/golden/lifecycle-44.trace`。
 - 行为来源与"明确不跟"的部分单列在 `docs/LIFECYCLE-REFERENCE.md`。
+- 评审后修的两处（都在外围调度层，状态机未动）：① 退避到点不消费计划，只有 `RESTART_REQ`
+  真的开了新轮才清；`all_terminal()` 也把"有计划重启"视为未终结，否则计划会在 `run()` 返回时丢；
+  ② `restart_limit_count` 改三态（`restart_limit_set` 区分"未设置/显式 0/正数"），消除头文件与实现矛盾。
+- 用例补到 RT-18…RT-23（含 RT-22 不限预算、RT-23 多进程延迟清理：后代忽略 TERM、存活跨过退避，
+  证明"旧 attempt 结算后才开新 attempt"）。
 - 仍未做：依赖图与启动顺序、socket/timer 激活、配置语言、CLI、进程组与多次 attempt 的
   资源域证据（阶段 2 判据里关于进程组的那一半仍为空）。
 - 未证实：多进程/进程组排空、后代逃逸、长时间运行下的资源回收、PID 1 位置上的行为。

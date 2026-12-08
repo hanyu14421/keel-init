@@ -24,6 +24,9 @@
  *   exec-fail   立刻 execv 一个不存在的路径，按上面的约定报失败
  *   flaky f n   在状态文件 f 里累加自己的第几次启动；前 n 次 READY 后 _exit(7)，
  *               之后 READY 后 _exit(0)。用来验证重启策略（退避、预算、撤销）
+ *   flaky-orphan f n ms
+ *               同 flaky，但前 n 次在退出前 fork 一个后代，后代睡 ms 后自己退出。
+ *               主进程退出后进程组里仍有成员：用来验证"旧 attempt 没结算完，重启计划不能被丢掉"
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -34,6 +37,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define FD_NOTIFY 3
@@ -108,8 +112,9 @@ int main(int argc, char **argv)
     if (strcmp(mode, "exec-fail") == 0) {
         return run_exec_fail();
     }
-    if (strcmp(mode, "flaky") == 0) {
+    if (strcmp(mode, "flaky") == 0 || strcmp(mode, "flaky-orphan") == 0) {
         long fail_times = (argc > 3) ? strtol(argv[3], NULL, 10) : 0;
+        long child_ms = (argc > 4) ? strtol(argv[4], NULL, 10) : 300;
         int fd = open(argv[2], O_RDWR | O_CREAT, 0600);
         if (fd < 0) {
             _exit(124);
@@ -127,7 +132,26 @@ int main(int argc, char **argv)
             }
         }
         (void)close(fd);
+        int orphan = 0;
+        if (n <= fail_times && strcmp(mode, "flaky-orphan") == 0) {
+            /* 后代留在同一进程组里：主进程退了它还在，组就不空。 */
+            /* 后代必须忽略 TERM（清理驱动会先发 TERM），否则"退避到期时
+             * 旧 attempt 仍有后代"这个前提就不成立。忽略要在 fork 之前装好：
+             * 如果在子分支里才 signal()，TERM 可能抢在它之前到达。 */
+            (void)signal(SIGTERM, SIG_IGN);
+            pid_t c = fork();
+            if (c == 0) {
+                struct timespec ts;
+                ts.tv_sec = child_ms / 1000;
+                ts.tv_nsec = (child_ms % 1000) * 1000000L;
+                (void)nanosleep(&ts, NULL);
+                _exit(0);
+            }
+            if (c > 0)
+                orphan = 1;
+        }
         say_pid(FD_NOTIFY, "READY");
+        (void)orphan;
         _exit(n <= fail_times ? 7 : 0);
     }
     /* 普通模式：到此没有 exec 失败，直接关掉报告端让测试侧读 EOF。 */

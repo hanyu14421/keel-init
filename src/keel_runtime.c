@@ -111,11 +111,10 @@ int keel_rt_init(keel_rt *rt, const keel_rt_spec *specs, size_t n, FILE *log)
         u->restart_delay_ms = specs[i].restart_delay_ms != 0U
                                   ? specs[i].restart_delay_ms
                                   : KEEL_RT_DEFAULT_RESTART_DELAY_MS;
-        u->restart_limit_count = (specs[i].restart == KEEL_RT_RESTART_NONE)
-                                     ? 0U
-                                     : (specs[i].restart_limit_count != 0U
-                                            ? specs[i].restart_limit_count
-                                            : KEEL_RT_DEFAULT_RESTART_LIMIT_COUNT);
+        if (!specs[i].restart_limit_set)
+            u->restart_limit_count = KEEL_RT_DEFAULT_RESTART_LIMIT_COUNT;
+        else
+            u->restart_limit_count = specs[i].restart_limit_count; /* 0 = 不限 */
         u->restart_interval_ms = specs[i].restart_interval_ms != 0U
                                      ? specs[i].restart_interval_ms
                                      : KEEL_RT_DEFAULT_RESTART_INTERVAL_MS;
@@ -214,15 +213,14 @@ static void maybe_schedule_restart(keel_rt *rt, keel_rt_unit *u, keel_event ev,
                 (unsigned long long)(due - now));
 }
 
-void dispatch_and_act(keel_rt *rt, keel_rt_unit *u, keel_event ev,
-                     int payload)
+bool dispatch_and_act(keel_rt *rt, keel_rt_unit *u, keel_event ev, int payload)
 {
     keel_input in = { .ev = ev, .gen = u->sm.attempt_gen, .payload = payload };
     keel_outcome out = keel_dispatch(&u->sm, in);
 
     if (out.stale) {
         keel_rt_log(rt, "[%s] 丢弃旧代际事件 ev=%d gen=%u", u->name, (int)ev, in.gen);
-        return;
+        return false;
     }
     if (out.start_now) {
         reset_attempt(u); /* 新开一轮：本轮事实清零，不沿用上一轮 */
@@ -245,6 +243,7 @@ void dispatch_and_act(keel_rt *rt, keel_rt_unit *u, keel_event ev,
         keel_rt_log(rt, "[%s] 通知 %s gen=%u", u->name, keel_notify_name(out.notify),
                  u->sm.attempt_gen);
     keel_rt_log_state(rt, u);
+    return out.start_now;
 }
 
 /* ---------- 子进程通道 ---------- */
@@ -514,6 +513,10 @@ static bool all_terminal(const keel_rt *rt)
 {
     for (size_t i = 0; i < rt->n; i++) {
         const keel_rt_unit *u = &rt->units[i];
+        /* 还有计划重启的单元不算终结：否则"旧 attempt 刚结算"的那一刻
+         * run() 就会带着未消费的重启计划返回，计划随之丢失。 */
+        if (u->restart_wanted)
+            return false;
         if (!(u->sm.st == KEEL_STOPPED ||
               (u->sm.st == KEEL_FAILED && u->sm.sub == KEEL_SETTLED)))
             return false;

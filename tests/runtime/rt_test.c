@@ -352,6 +352,7 @@ static void rt18(char *probe)
                             .oneshot = true,
                             .restart = KEEL_RT_RESTART_ON_FAILURE,
                             .restart_delay_ms = 80U,
+                            .restart_limit_set = true,
                             .restart_limit_count = 3U } };
     keel_rt rt;
     size_t mark = log_mark();
@@ -387,6 +388,7 @@ static void rt19(char *probe)
                             .argv = argv,
                             .restart = KEEL_RT_RESTART_ON_FAILURE,
                             .restart_delay_ms = 1U,
+                            .restart_limit_set = true,
                             .restart_limit_count = 1U,
                             .restart_interval_ms = 10000U } };
     keel_rt rt;
@@ -446,6 +448,7 @@ static void rt21(char *probe)
                             .argv = argv,
                             .restart = KEEL_RT_RESTART_ON_FAILURE,
                             .restart_delay_ms = 1000U,
+                            .restart_limit_set = true,
                             .restart_limit_count = 3U } };
     keel_rt rt;
     size_t mark = log_mark();
@@ -462,6 +465,87 @@ static void rt21(char *probe)
     CHECK(u->sm.st == KEEL_FAILED);
     CHECK(u->sm.sub == KEEL_SETTLED);
     CHECK(log_has(mark, "停止请求撤销了计划重启"));
+    keel_rt_close(&rt);
+    (void)unlink(f);
+}
+
+/* RT-22：restart_limit_set=true + count=0 → 不限制。
+ * 默认 3 次在这里必须够不着：连失败 4 次、成功于第 5 次。 */
+static void rt22(char *probe)
+{
+    char f[128];
+    state_path(f, sizeof f, "22");
+    char m[] = "flaky";
+    char n4[] = "4";
+    char *argv[] = { probe, m, f, n4, NULL };
+    keel_rt_spec sp[] = { { .name = "r",
+                            .argv = argv,
+                            .oneshot = true,
+                            .restart = KEEL_RT_RESTART_ON_FAILURE,
+                            .restart_delay_ms = 1U,
+                            .restart_limit_set = true,
+                            .restart_limit_count = 0U } };
+    keel_rt rt;
+    size_t mark = log_mark();
+    CHECK(keel_rt_init(&rt, sp, 1, g_log) == 0);
+    CHECK(keel_rt_start(&rt, "r") == 0);
+    CHECK(keel_rt_run(&rt, 0) == 0);
+    const keel_rt_unit *u = unit(&rt, "r");
+    CHECK(u != NULL);
+    if (u != NULL) {
+        CHECK(u->restart_limit_count == 0U); /* 0 就是 0，没有被替换成默认 3 */
+        CHECK(u->restarts == 4U);
+        CHECK(u->sm.attempt_gen == 5U);
+        CHECK(u->sm.st == KEEL_STOPPED);
+        CHECK(!log_has(mark, "重启预算耗尽")); /* 不限预算下永远不该报耗尽 */
+    }
+    keel_rt_close(&rt);
+    (void)unlink(f);
+}
+
+/* RT-23：多进程延迟清理 —— 退避到期时旧 attempt 的后代还活着。
+ * 这一条就是"重启计划可能永久丢失"的回归测试：
+ * 主进程退出后后代还要跑 400ms，退避只有 50ms；计划必须保留到后代退出、
+ * 旧 attempt 结算之后才消费。证据是三样：计划保留的日志、总耗时跨过 400ms、
+ * 最终真的开了第二轮。 */
+static void rt23(char *probe)
+{
+    char f[128];
+    state_path(f, sizeof f, "23");
+    char m[] = "flaky-orphan";
+    char n1[] = "1";
+    char ms[] = "400";
+    char *argv[] = { probe, m, f, n1, ms, NULL };
+    keel_rt_spec sp[] = { { .name = "r",
+                            .argv = argv,
+                            .oneshot = true,
+                            .restart = KEEL_RT_RESTART_ON_FAILURE,
+                            .restart_delay_ms = 50U,
+                            .restart_limit_set = true,
+                            .restart_limit_count = 3U,
+                            /* 宽限给足 2s：让后代的 400ms 自然跑完，
+                             * 不被清理驱动的 TERM/KILL 提前收掉——
+                             * 这条要证明的是"等它自己退出再重启"，不是"杀掉它再重启" */
+                            .stop_grace_ms = 2000U,
+                            .kill_wait_ms = 2000U } };
+    keel_rt rt;
+    size_t mark = log_mark();
+    uint64_t t0 = now_ms();
+    CHECK(keel_rt_init(&rt, sp, 1, g_log) == 0);
+    CHECK(keel_rt_start(&rt, "r") == 0);
+    CHECK(keel_rt_run(&rt, 0) == 0);
+    uint64_t spent = now_ms() - t0;
+    const keel_rt_unit *u = unit(&rt, "r");
+    CHECK(u != NULL);
+    if (u != NULL) {
+        if (spent < 400U)
+            dump_since(mark);
+        CHECK(log_has(mark, "计划保留"));
+        CHECK(u->restarts == 1U);
+        CHECK(u->sm.attempt_gen == 2U);
+        CHECK(u->sm.st == KEEL_STOPPED);
+        CHECK(spent >= 400U); /* 重启没有抢在后代退出之前发生 */
+    }
     keel_rt_close(&rt);
     (void)unlink(f);
 }
@@ -486,6 +570,8 @@ int main(int argc, char **argv)
     rt19(probe);
     rt20(probe);
     rt21(probe);
+    rt22(probe);
+    rt23(probe);
 
     (void)fflush(g_log);
     (void)printf("rt_test: 通过 %d 项，失败 %d 项\n", g_pass, g_fail);

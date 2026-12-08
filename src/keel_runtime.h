@@ -62,9 +62,15 @@ typedef struct {
     unsigned kill_wait_ms;     /* 0 → 默认 5s；KILL 后等排空的兜底 */
     bool oneshot;              /* oneshot 单元：成功退出即 STOPPED（状态机既有语义） */
 
-    /* 重启策略（0 → 取上面的默认值；restart_limit_count 显式给 0 表示"不限制"） */
+    /* 重启策略。delay / interval 给 0 表示"取上面的默认值"。
+     * 预算有三态，靠 restart_limit_set 区分（C 的零值初始化让 0 同时意味"没写"）：
+     *   未设置（restart_limit_set=false）           → 默认 3 次
+     *   显式设置，restart_limit_count=0             → 不限制（窗口内次数不限）
+     *   显式设置，restart_limit_count>0             → 按这个数
+     * 头文件写什么就按什么执行：这里不是在"0 与默认值之间猜"，而是把两种意图分开表达。 */
     keel_rt_restart_policy restart;
     unsigned restart_delay_ms;
+    bool restart_limit_set;
     unsigned restart_limit_count;
     unsigned restart_interval_ms;
 } keel_rt_spec;

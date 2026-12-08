@@ -81,6 +81,19 @@ systemd 对 `Type=oneshot` 直接拒绝 `always` / `on-success`（`systemd.servi
 - **预算计数不因人工 start 重置**：systemd 是 `systemctl reset-failed` 会清计数，
   本骨架现在只有窗口滚动，人工 `keel_rt_start()` 不清计数。这一条列在待裁定里。
 
+## 2.1 两处按评审意见修掉的实现错误（都是"接口/调度层"问题，状态机没动）
+
+1. **退避到点不等于允许清掉重启计划。**
+   原实现一到 `restart_at` 就先把 `restart_wanted` / `delayed` 清掉再投 `RESTART_REQ`；
+   多进程服务里主进程已退出、后代还活着时，`RESTART_REQ` 会被状态机按"未 `SETTLED`"拒绝，
+   而计划已经没了——服务从此不再起来。现在改成：到点只落 `delayed`（退避结束，不再阻塞结算），
+   投 `SCAN` 尝试结算，**只有 `RESTART_REQ` 真的开了新轮才消费计划**，否则保留并下一轮再试。
+   另一处同源缺口：`all_terminal()` 原来不看 `restart_wanted`，于是旧 attempt 刚结算、
+   `run()` 就带着未消费的计划返回，计划同样会丢。这条也一起补上。
+2. **`restart_limit_count = 0` 的三态语义。**
+   头文件写着"0 表示不限制"，`keel_rt_init()` 却把 0 当"没设置"换成默认 3 次，头文件与实现矛盾。
+   现在用 `restart_limit_set` 分开表达：未设置 → 默认 3；显式设置 + 0 → 不限；显式设置 + 正数 → 该数。
+
 ## 4. 仍然没解决的（本文不假装有结论）
 
 1. 人工 `start` / `reset` 是否应清零重启预算（systemd 用 `reset-failed`，dinit 没有这个概念）。

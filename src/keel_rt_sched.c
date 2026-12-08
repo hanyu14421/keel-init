@@ -3,6 +3,8 @@
  * 与 keel_runtime.c 的分界：这两件事都是"该在什么时候推一下"，不是事件源。
  * 它们只通过 dispatch_and_act 投事件，状态判断全部在状态机里。
  */
+#include <limits.h>
+
 #include "keel_rt_internal.h"
 
 /* 到点的计划重启。
@@ -34,7 +36,10 @@ void fire_restarts(keel_rt *rt, uint64_t now)
             /* 旧 attempt 还没结算：计划保留，且**必须把下一次复查排到未来**。
              * 过期时间戳留在 restart_at 上会让 next_timeout_ms() 返回 0，
              * 事件循环变成零等待忙等——后代活多久就烧多久的 CPU。 */
-            u->restart_retries++;
+            /* 饱和计数：只防观测计数回绕，不给重试次数设上限，
+             * 也不因为计数到顶就偷偷改生命周期语义。 */
+            if (u->restart_retries < UINT_MAX)
+                u->restart_retries++;
             u->restart_at = keel_rt_now_ms() + KEEL_RT_RESTART_RETRY_MS;
             if (u->restart_retries == 1U)
                 keel_rt_log(rt, "[%s] 重启到期但旧 attempt 未结算：计划保留，%u ms 后复查",

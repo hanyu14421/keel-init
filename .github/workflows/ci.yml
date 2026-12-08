@@ -5,8 +5,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+          python3 -m pip install --user 'meson>=1.2'
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: versions
+        run: |
+          cc --version | head -1
+          meson --version
+          ninja --version
       - name: line limit
         run: sh scripts/check_lines.sh
       - name: zero-warning build + tests
         run: sh scripts/build_strict.sh
-  # 标准分层：c2x 目标用 gcc 11 的 C23 实现档；公共头必须 C18 可编译。

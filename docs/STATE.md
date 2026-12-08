@@ -56,7 +56,7 @@ STOPPED   STARTING   RUNNING   STOPPING   FAILED
 
 ```
 STARTING 侧  WAIT_DEPS   WAIT_CONSOLE   WAIT_RESTART   EXEC   WAIT_READY
-STOPPING 侧  SIGTERM_SENT   SIGKILL_SENT   WAIT_CGROUP_EMPTY
+STOPPING 侧  SIGTERM_SENT   SIGKILL_SENT   WAIT_PROCS_GONE
 ```
 
 三条铁律：
@@ -115,7 +115,7 @@ socket 与 timer 的区别正在这里：**socket 连接到达是外部真实需
 
 ### 4.4 停止超时：两条分叉，绝不允许伪造终态
 
-`SIGKILL` 之后等 cgroup 排空必须有兜底超时（`stop-timeout`，默认 10s）。**超时之后分两件事看**：
+`SIGKILL` 之后等进程排空（有 cgroup 时以 cgroup `populated 0` 为准，无 cgroup 时以收尸到进程集合为空为准）必须有兜底超时（`stop-timeout`，默认 10s）。**超时之后分两件事看**：
 
 | 情况 | 处理 |
 |---|---|
@@ -148,11 +148,13 @@ socket 与 timer 的区别正在这里：**socket 连接到达是外部真实需
 
 | 代际 | 何时递增 | 校验哪些事件 |
 |---|---|---|
-| `instance_gen` | 每次**真正开始**新一轮进程启动（含每次重启重试） | 进程退出、就绪通知、启动超时、停止超时——与本实例进程绑定的一切 |
+| `attempt_gen` | 每次**开始一次新的进程创建尝试**：(a) 进入 `STARTING` 时一次；(b) 重启延时结束、重新开始启动时再一次 | 进程退出、就绪通知、启动超时、停止超时——属于该轮尝试的一切 |
 | `resource_gen` | 每次资源对象**重新 bind / 重新 arm** | 连接到达、定时到期、bind 结果——属于资源对象自身的一切 |
 | `config_gen` | 每次配置重载 | 配置回调、重载过程中产生的延迟动作 |
 
-**关键点：socket 在服务 `FAILED` 后仍保持监听，它属于单元级资源，生命周期跨越服务实例。** 连接事件只校验 `resource_gen`，**不校验 `instance_gen`**。否则服务失败一次、实例代际加一，之后所有新连接都被当旧事件丢掉。
+**关键点：socket 在服务 `FAILED` 后仍保持监听，它属于单元级资源，生命周期跨越服务实例。** 连接事件只校验 `resource_gen`，**不校验 `attempt_gen`**。否则服务失败一次、尝试代际加一，之后所有新连接都被当旧事件丢掉。
+
+**`attempt_gen` 的语义是"尝试"，不是"进程实例"**，这一点必须说清：在 `WAIT_DEPS` 阶段被 `DEPS_FAILED` 取消的启动，从未创建过进程，但它的 `attempt_gen` **照样已经递增过**。这是有意的——**那一轮尝试已经作废，任何声称属于它的迟到事件（比如某个早已放弃的 fork 的完成通知）都必须被丢弃**。只有"从未进行过尝试"才不递增；"尝试过但没成功"照样递增。
 
 ### 4.7 管理器关闭：不可再激活，但也不许虚报干净
 
@@ -180,6 +182,10 @@ socket 与 timer 的区别正在这里：**socket 连接到达是外部真实需
 | reset | `CLEARED` | **不变**（证据保留） | 不变 |
 
 **核心一条：没有新的进程退出，就不许覆盖 `last_exit_status`。** 否则会出现"`FAILED(EXEC_FAILED)` 却带着上一轮的退出码 0"，等于用不存在的新证据覆盖真实历史。exec 的错误另立 `last_exec_error`。
+
+**`last_exit_status` 允许"空"**，并且必须有一个 `has_exit_status` 布尔与之配对。原因很实在：首次启动就 exec 失败时，这个单元**从未有过退出码**——此时 `last_exit_status = 0` 会被读成"正常退出"。用一个显式的 `has_exit_status = false` 表示"从未有过真实退出"，比给它填 0 或填 -1 都诚实。
+
+于是"失败必须可追溯"这条要按**证据类型**分别要求，而不是一律要求退出码（见 12 条原则第 18 条）。
 
 历史失败由 `last_failure` 单独承载；`reason` / `last_exit_status` 的覆盖时机是"新一轮走到**新的终态**时"。
 
@@ -269,10 +275,11 @@ socket 与 timer 的区别正在这里：**socket 连接到达是外部真实需
 | `satisfied` | 当前可用性，派生只读 | 无人可写，转换后重算 |
 | `milestone_reached` | 历史达成事实 | 转换置位；仅配置重载清零 |
 | `quarantined` | 清理卡死标签，只读 | 只有 `transition.c` |
-| `instance_gen` | 实例代数 | 启动入口递增 |
+| `attempt_gen` | 尝试代数 | 启动入口递增 |
 | `resource_gen` | 资源代数 | 资源重开/重整时递增 |
 | `config_gen` | 配置代数 | 重载递增 |
 | `last_exit_status` | 原始退出证据 | 仅真实进程结束时写（4.8） |
+| `has_exit_status` | 是否存在真实退出证据 | 与 `last_exit_status` 同写 |
 | `last_exec_error` | exec 系统调用错误 | 仅 exec 失败时写 |
 | `last_transition_time` | 时间戳 | 仅主状态切换时写 |
 | `last_failure` | 上一轮失败快照 | 新的失败覆盖时写 |
@@ -298,16 +305,25 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 
 ### 8.1 事件清单
 
-`START_REQ`（来源 manual / dependency / socket / timer / internal）、`STOP_REQ`（manual / internal / part-of / dependency-lost / closing）、`DEPS_READY`、`DEPS_FAILED`、`EXEC_STARTED`、`EXEC_FAILED`、`READY`、`PROC_EXIT_OK`、`PROC_EXIT_FAIL`、`START_TIMEOUT`、`RESTART_DELAY_ELAPSED`、`CGROUP_EMPTY`、`STOP_TIMEOUT`、`RESET`、`CONFIG_RELOAD`、`CLOSING`、`DEVICE_UP`、`DEVICE_DOWN`。
+`START_REQ`（来源 manual / dependency / socket / timer / internal）、`STOP_REQ`（manual / internal / part-of / dependency-lost / closing）、`DEPS_READY`、`DEPS_FAILED`、`EXEC_STARTED`、`EXEC_FAILED`、`READY`、`PROC_EXIT_OK`、`PROC_EXIT_FAIL`、`START_TIMEOUT`、`RESTART_DELAY_ELAPSED`、`PROCS_GONE`、`STOP_TIMEOUT`、`RESET`、`CONFIG_RELOAD`、`CLOSING`、`DEVICE_UP`、`DEVICE_DOWN`。
 
-`R` = 拒绝状态转换，**零副作用**（不改 state / reason / 时间 / 证据），只记一条拒绝审计（含来源、`instance_gen`、拒绝原因）。
+**`PROCS_GONE` 的两个产生者（重要）**：这个事件不是"cgroup 空了"，而是"**该单元名下已无任何存活进程**"。它由两条路径产生——
+
+| 场景 | 产生方式 |
+|---|---|
+| 启用 cgroup | cgroup 的 `cgroup.events` 报 `populated 0` |
+| **未启用 cgroup** | 管理器把该单元名下最后一个被跟踪进程 `waitpid` 收割干净（含子孙经 subreaper 收尸），进程集合归空 |
+
+所以 `PROCS_GONE` 是**语义事件**，cgroup 只是它的一种实现来源。没有 cgroup 的环境（容器内、精简系统）照样能落终态，绝不允许出现"没 cgroup 就永远停不下来"。
+
+`R` = 拒绝状态转换，**零副作用**（不改 state / reason / 时间 / 证据），只记一条拒绝审计（含来源、`attempt_gen`、拒绝原因）。
 
 ### 8.2 矩阵
 
 | 事件 | STOPPED | STARTING | RUNNING | STOPPING | FAILED |
 |---|---|---|---|---|---|
-| `START_REQ` | →`STARTING(WAIT_DEPS)`，`instance_gen++` | 无转换（幂等，审计） | 无转换（幂等） | 记 `pending_start`，停干净再起 | →`STARTING`，`instance_gen++`（timer 来源见注 D） |
-| `STOP_REQ` | R（引用照减，`sum>0` 时审计 "still referenced"） | 无进程→`STOPPED(USER_STOP)`；有进程→`STOPPING` | `sum==0`→`STOPPING(SIGTERM)`；`sum>0`→R | 无转换（幂等） | R（引用照减） |
+| `START_REQ` | →`STARTING(WAIT_DEPS)`，`attempt_gen++` | 无转换（幂等，审计） | 无转换（幂等） | 记 `pending_start`，停干净再起 | →`STARTING`，`attempt_gen++`（timer 来源见注 D） |
+| `STOP_REQ` | R（引用照减，`sum>0` 时审计 "still referenced"） | **先重算 `desired_state`**：仍 `STARTED` → R（只记引用与审计）；转为 `STOPPED` → 见注 G | 同左：`sum==0`→`STOPPING(SIGTERM)`；`sum>0`→R | 无转换（幂等） | R（引用照减） |
 | `DEPS_READY` | R | 无主状态变化，`phase→EXEC`/`WAIT_CONSOLE` | R | R | R |
 | `DEPS_FAILED` | R | 无进程→`STOPPED(DEPENDENCY_LOST)`；有进程→`STOPPING(DEPENDENCY_LOST)` | →`STOPPING(DEPENDENCY_LOST)` | 无转换 | R |
 | `EXEC_STARTED` | R | `phase→WAIT_READY`（非就绪型直接 `RUNNING`） | R | R | R |
@@ -316,8 +332,8 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 | `PROC_EXIT_OK` | R | 注 A | 注 B | 注 C | R |
 | `PROC_EXIT_FAIL` | R | 注 A | 注 B | 注 C | R |
 | `START_TIMEOUT` | R | 无进程→`FAILED(START_TIMEOUT)`；有进程→`STOPPING` | R | R | R |
-| `RESTART_DELAY_ELAPSED` | R | `phase→WAIT_DEPS`，`instance_gen++` | R | R | R |
-| `CGROUP_EMPTY` | R | R | R | 注 E | R |
+| `RESTART_DELAY_ELAPSED` | R | `phase→WAIT_DEPS`，`attempt_gen++` | R | R | R |
+| `PROCS_GONE` | R | R | R | 注 E | R |
 | `STOP_TIMEOUT` | R | R | R | 空→`FAILED(STOP_TIMEOUT)`；残留→保持+`quarantined` | R |
 | `RESET` | R | R | R | 注 F | →`STOPPED(CLEARED)` |
 | `CONFIG_RELOAD` | 无状态变化，`config_gen++`、`milestone=0` | 无状态变化（重载只更新配置） | 置 `reload_pending` | 无状态变化 | 无状态变化 |
@@ -331,24 +347,47 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 
 **注 B：`RUNNING` 期间进程退出**。`process` 型正常退出 0 且非长驻 → 有重启余量则 `STARTING(WAIT_RESTART)`，否则 `STOPPED(EXIT_SUCCESS)`；异常退出 → 有重启余量则 `STARTING(WAIT_RESTART)`，耗尽则 `STOPPING` 后 `FAILED(RESTART_EXHAUSTED)`。`oneshot` 成功退出 → 一律 `STOPPED(EXIT_SUCCESS)`（`remain-after-exit` 只影响 `satisfied`，不影响状态落点）。**`RUNNING → STARTING` 是允许的转换**，这是重启循环的正常形状。
 
-**注 C：`STOPPING` 期间进程退出**。这只是停止过程中的中间事实，不产生终态；终态仍由 `CGROUP_EMPTY`（注 E）判定。
+**注 C：`STOPPING` 期间进程退出**。这只是停止过程中的中间事实，不产生终态；终态仍由 `PROCS_GONE`（注 E）判定。
 
 **注 D：`FAILED` 收到 `START_REQ` 的来源区分**。manual / dependency / socket / internal 一律允许；timer 默认 R，除非 `timer-restart-failed = true`。多个不同来源同时到达（同一轮内）：**第一条触发转换，其余只加引用**，每条来源都进审计。
 
-**注 E：`CGROUP_EMPTY` 是 `STOPPING` 的唯一出口**。有 `pending_start` → `STARTING`（`instance_gen++`，**reason 保留本次停止的成因**，因为它是历史）；无 `pending_start` 但重启策略要求重启 → `STARTING(WAIT_RESTART)`；否则按本次停止成因落 `STOPPED` 或 `FAILED`。
+**注 E：`PROCS_GONE` 是 `STOPPING` 的唯一出口，且优先级必须定死**。三件事按顺序判，前一件成立就**不再看后一件**：
+
+1. **`pending_start` 存在** → `STARTING`（`attempt_gen++`，`reason` 保留本次停止成因，因为它是历史）。此时**不看重启策略**——已经有外部请求要它跑，重启策略是"没人要它跑时该不该自己再起"，这里有人要。
+2. **无 `pending_start`，但重启策略判定要重启** → `STARTING(WAIT_RESTART)`（进入 `STARTING`，`attempt_gen++`）。
+3. **两者都不成立** → 按本次停止成因落 `STOPPED` 或 `FAILED`（异常退出且重启耗尽 → `FAILED(RESTART_EXHAUSTED)`；用户/依赖/管理器致停 → `STOPPED`）。
+
+**`pending_start` 与重启策略不会同时有意义**，因为它们的前提互斥：前者要求"refs 归零后又被新请求拉起"，后者要求"refs 归零且没人要它"。实现上必须断言这一点，两者同时为真想不出合法路径——如果出现，是引用记账错了。
 
 **注 F：`quarantined` 状况下的 `RESET`**。`reset --force` 只清 `MANUAL` 引用、重启计数、`last_failure`，**状态保持 `STOPPING (quarantined)` 不变**，审计记录"已清账，但仍处于隔离，需人工处理残留"。这是**部分生效**，不是"reset 成功"——因为残留进程还在，宣称它已恢复就是撒谎。
+
+**注 G：`STARTING` 收到 `STOP_REQ` 且 `desired_state` 确实转为 `STOPPED`**。此时才看有没有进程：`exec` 未成功 → 取消启动，落 `STOPPED(USER_STOP)`，不发任何信号；`exec` 已成功 → 走 `STOPPING`。**反过来，若 `desired_state` 仍为 `STARTED`（还有依赖者或别的引用），一律拒绝转换——启动必须继续。** 这条是上一版漏掉的错：只减 `MANUAL` 引用不管剩余引用，会让"被别的服务依赖、正在启动的服务"因为用户按了一下 stop 就被掐死。
 
 ### 8.4 六个竞争场景的定论
 
 | 场景 | 定论 |
 |---|---|
 | `STOPPING` 时收到新 `START` | **不中断停止**，记 `pending_start`，停干净后自动进 `STARTING`。绝不在半清理状态起第二个实例 |
-| `STARTING` 时收到 `STOP` | `exec` 未成功 → 取消启动落 `STOPPED(USER_STOP)`，不发信号；`exec` 已成功 → 走 `STOPPING`。不做"不可中断启动"那套 |
+| `STARTING` 时收到 `STOP` | **先重算 `desired_state`**：仍有别的引用（`sum>0`）→ 拒绝，启动照常继续；确实转为 `STOPPED` → `exec` 未成功则取消启动落 `STOPPED(USER_STOP)`、已成功则走 `STOPPING`。不做"不可中断启动"那套 |
 | `FAILED` 时收到多个不同来源的启动 | 第一条触发 `STARTING`，其余只记引用与审计；来源不合并、不投票 |
 | `quarantined` 时收到 `reset` | 部分生效（注 F），状态不变 |
 | `closing` 时收到内部请求 | **一律 R**。`closing` 期间 refs 只减不增 |
 | 依赖失效与进程正常退出几乎同时到达 | **退出事件优先**（它是硬事实），由它决定本轮 reason 与重启决策；依赖失效随后**抑制重启**（"不重启"覆盖"重启"），终态只落一次 |
+
+### 8.5 由本矩阵直接导出的强制测试项
+
+矩阵里每一格都必须有对应测试；下面这些格**因为容易被漏掉、漏掉就是真事故**，单独列为必测：
+
+| 测试 | 必须观察到什么 |
+|---|---|
+| 无 cgroup 环境下正常停止 | `PROCS_GONE` 由收尸产生，单元能落 `STOPPED`；不许出现永久 `STOPPING` |
+| 一个服务挂两个 socket，只有一个触发 | `socket_refs` 集合只加对应那一份；另一个 socket 的需求不被清掉 |
+| 两个 socket 都触发，先结束一个 | 剩余一份仍持有 `ACTIVATION`，服务**不许**因此被停 |
+| `STARTING` + 别的服务依赖它 + 用户 `stop` | 状态不转换，启动继续走完（注 G 的反向分支） |
+| `STOPPING` 中收到 `START` | `pending_start` 置位，落 `PROCS_GONE` 后自动进 `STARTING`，中间不出现两个实例 |
+| 停止与重启竞争：崩溃重启延时未到时用户 `stop` | 取消重启等待，落 `STOPPED(USER_STOP)`，不产生幽灵重启 |
+| 首次启动就 exec 失败 | `has_exit_status = false`、`last_exit_status` 为空，`last_exec_error` 有 errno |
+| `quarantined` 下 `reset --force` | 状态仍为 `STOPPING (quarantined)`，审计写明"部分生效" |
 
 ---
 
@@ -368,6 +407,17 @@ timer : DISARMED → ARMED → FIRED → ARMED
 | 服务 `STARTING` | 保持 | 保持 |
 | 服务进入 `RUNNING`（`accept=no`） | 移交 fd 后继续监听 | 保持 |
 | 服务 `quarantined` | 保持 `LISTENING`，触发一律 R | 保持 `ARMED`，触发一律 R |
+
+**"保持 `LISTENING`"要分清两件事**：内核层面的监听（`listen()` 的队列照旧存在）与管理器层面的接受激活。`quarantined` 时前者的目的是**不丢内核里已经排队的连接**，后者的规则是**拒绝一切激活请求**。所以这个状态下的真实行为是：连接会在内核 backlog 里排队，队列满了内核丢新的；管理器不去 `accept()`，也不提交任何启动请求。
+
+逐单元开关：
+
+```
+quarantined-listen = keep      # 默认 keep：不主动 close，保留内核队列
+                   = close     # 主动关闭监听，彻底放弃该 socket
+```
+
+默认 `keep` 的理由是：隔离应只冻结"启动"，不该顺手破坏一个可能马上被人工恢复的资源；但必须写明 backlog 有上限，别让人以为"队列无限、连接一定不丢"。
 | 配置卸载 / 管理器关闭 | `CLOSED`（`resource_gen++`） | `DISARMED`（`resource_gen++`） |
 
 **资源的代际与服务的代际不是一回事**（4.6）。socket 跨服务实例存活，`resource_gen` 只在真正重新 bind 时变。
@@ -387,8 +437,10 @@ desired_state = closing ? STOPPED
                         : (sum(refs) > 0 ? STARTED : STOPPED)
 
 refs = { MANUAL, DEPENDENCY, ACTIVATION, INTERNAL }
-ACTIVATION = socket_ref || timer_ref        /* 两个独立布尔 */
+ACTIVATION = (socket_refs ≠ ∅) || timer_ref
 ```
+
+`socket_refs` 是**集合**（每个 socket 对象一份），不是一个布尔；`timer_ref` 是布尔。两者都只表示"这个来源有没有需求"，不表示需求数量。
 
 `closing` **不进 `refs`**。它是全局约束，直接把目标状态压成 `STOPPED`。关闭期间任何 `+1` 请求都被拒绝，`refs` 只减不增。
 
@@ -398,18 +450,22 @@ ACTIVATION = socket_ref || timer_ref        /* 两个独立布尔 */
 |---|---|---|---|
 | `MANUAL` | `keel-ctl start` 成功提交 | `keel-ctl stop`、`reset --force` | 否，布尔 |
 | `DEPENDENCY` | 某个依赖者把我纳入其启动集合 | 该依赖者不再需要 | 是，按依赖者计数 |
-| `ACTIVATION` | 见 10.3 | 见 10.3 | 否，两个独立布尔 |
+| `ACTIVATION` | 见 10.3 | 见 10.3 | socket 按对象计，timer 一个布尔 |
 | `INTERNAL` | 见 10.4 | 见 10.4 | 是，按持有者计数 |
 
 **只有四份全部归零，才落 `STOPPED`。**
 
-### 10.3 `ACTIVATION` 拆成两份，独立释放
+### 10.3 `ACTIVATION` 拆成两份，socket 侧是集合
 
-`socket_ref` 与 `timer_ref` **是两个独立布尔，各有各的释放时机**，不能当成一个来源整体清除——否则 socket 请求结束时会顺带清掉仍在等待的 timer 需求。
+`ACTIVATION` 由两个**互不干扰**的部分组成，不能当成一个来源整体清除——否则 socket 请求收尾时会顺带清掉仍在等待的 timer 需求。
 
 **timer**：到期 `timer_ref = true`，提交启动请求。释放时机是**该次启动请求有明确结局之后**（进入 `RUNNING`、进入终态、或被拒）。不能一提交就释放，否则服务刚被拉起、引用已归零，立刻被停。
 
-**socket**：连接到达 `socket_ref = true`，提交启动请求。释放时机是**连接已交付给服务（fd 传过去）或被明确拒绝、且本轮启动已完成之后**。**多个连接合并为一份**，不按连接数叠加——引用表达"存在外部需求"，不表达"需求数量"。否则 100 个连接就是 100 份永不释放的引用。
+**socket**：`socket_refs` 是**按 socket 对象计的集合**，不是一个布尔。一个服务挂多个 socket 时（`web.service` 同时监听 unix + tcp 是常见配置），任一 socket 触发都只在集合里加自己那一份；某个 socket 的请求结束只清自己那一份，不影响另一个仍在等待的 socket。集合非空即表示"存在外部需求"。
+
+`socket_refs` 里**每个 socket 一份、幂等**：同一 socket 上的多个连接只会让它保持"有需求"，不会累加——引用表达"存在需求"，不表达"需求数量"。否则 100 个连接就是 100 份永不释放的引用。
+
+单个 socket 那一份的释放时机：**该次连接已交付给服务（fd 传过去）或被明确拒绝、且本轮启动已完成之后**。`accept=yes` 的多实例模式下，一份 `socket_ref` 覆盖"还有实例在跑或被拉起的整个过程"。
 
 ### 10.4 `INTERNAL` 只许两个来源
 
@@ -459,9 +515,9 @@ v1 里 `INTERNAL` 的合法持有者只有两个：
 10. `satisfied` 是当前可用性，`milestone_reached` 是历史达成；两者都不可直接写。
 11. `depends-on` 看 `satisfied`，`depends-ms` 看 `milestone_reached`；不共用返回值。
 12. `desired_state` 由公式推出；`closing` 是约束不是引用；关闭期间 `refs` 只减不增。
-13. `ACTIVATION` 拆 `socket_ref` / `timer_ref` 独立释放，不叠加，必须在请求有结局后释放。
+13. `ACTIVATION` 拆成 `socket_refs`（按 socket 对象计的集合）与 `timer_ref`（布尔），独立释放，不按数量叠加，且必须在请求有结局后才释放。
 14. `part-of` 不产生启动引用；`INTERNAL` 只许两个来源。
-15. 代际分三类，各校验各的；socket 事件不看 `instance_gen`。
+15. 代际分三类，各校验各的；socket 事件只看 `resource_gen`，不看 `attempt_gen`。
 16. 非法事件零副作用，且必须留拒绝审计。
 17. `closing` 之后全系统不可再激活；关机不允许声称"全部干净停止"。
-18. **任何 `FAILED` 必须带可追溯 `reason` 与 `last_exit_status`**——只有"坏了"没有"为什么坏"，等于没报。
+18. **任何 `FAILED` 必须带可追溯的失败原因与对应证据**。只有发生过真实进程退出时，才要求存在 `last_exit_status`（配 `has_exit_status`）；exec 失败、启动超时等**从未创建进程**的情形，证据是 `last_exec_error` 或超时记录，不是退出码。任何情形都**不许编造退出码**。

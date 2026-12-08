@@ -145,7 +145,10 @@ static void child_run(int np[2], int cp[2], int ep[2], const char *mode,
 {
     /* gcc-13 的 -fanalyzer 看不到 execv 会带走 3/4/5（非 CLOEXEC 的 fd 随 exec 转给 svcprobe），
        会把"转移"报成"泄漏"。只在装好 3/4/5 这一段屏蔽这一个检查，
-       本文件其它 fd 仍受它约束；父进程侧的 fd 一条不许屏蔽。 */
+       本文件其它 fd 仍受它约束；父进程侧的 fd 一条不许屏蔽。
+       这是**有明确理由的例外**，不是遇到 fd 告警的通用处理方式：
+       一旦这段移交逻辑变了（换成传 fd 号、改成 CLOEXEC、或不再 exec），
+       必须重新审查这条屏蔽是否仍然必要，必要时直接删掉。 */
     int keep[3];
     keep[0] = np[1];
     keep[1] = cp[0];
@@ -365,14 +368,16 @@ static const char *ec_name(enum echild_class c)
     return "UNKNOWN";
 }
 
+/* 顺序有讲究：账本里没有这条，就不该由我们收；哪怕内核把尸体交给我们，
+ * 那也是"拿了不属于自己的东西"，先判归属，再谈是不是预期内。 */
 static enum echild_class classify_echild(int registered, int reaped_by_manager,
                                         int reaped_elsewhere)
 {
-    if (reaped_by_manager) {
-        return EC_EXPECTED;
-    }
     if (!registered) {
         return EC_OWNERSHIP;
+    }
+    if (reaped_by_manager) {
+        return EC_EXPECTED;
     }
     if (reaped_elsewhere) {
         return EC_ACCOUNTING;
@@ -553,13 +558,37 @@ static void rt06_echild(void)
     close(rp[1]);
     g_reap_pipe_w = -1;
 
-    /* ③ 从未创建/登记该 PID 却收尸 → OWNERSHIP_ERROR */
-    errno = 0;
-    pid_t bogus = waitpid((pid_t)999999, &st, WNOHANG);
-    CHECK(bogus == -1);
-    CHECK(errno == ECHILD);
-    enum echild_class c3 = classify_echild(0, 0, 0);
-    printf("  ③ %s\n", ec_name(c3));
+    /* ③ 真实子进程、确属本进程，但账本里故意不登记 → OWNERSHIP_ERROR
+     * （原来拿一个不存在的 PID 测，只能证明 waitpid 对非子进程返回 ECHILD，不说明归属问题。） */
+    int xp[2];
+    CHECK(pipe(xp) == 0);
+    pid_t raw = fork();
+    CHECK(raw > 0);
+    if (raw == 0) {
+        close(xp[0]);
+        char x = 'x';
+        (void)!write(xp[1], &x, 1);
+        _exit(0);
+    }
+    close(xp[1]);
+    CHECK(wait_readable(xp[0], g_deadline) == 1); /* 子进程确已退出（写端已关） */
+    char rb[8];
+    CHECK(read(xp[0], rb, sizeof rb) >= 0);
+    close(xp[0]);
+
+    struct proc un;
+    memset(&un, 0, sizeof un);
+    un.pid = raw;
+    un.notify = -1;
+    un.cmd = -1;
+    un.execf = -1;
+    un.registered = 0; /* 故意不登记 */
+    int got = reap(&un, g_deadline);
+    CHECK(got == 1); /* 内核允许我们收这个真实子进程 */
+    CHECK(WIFEXITED(un.status));
+    CHECK(WEXITSTATUS(un.status) == 0);
+    enum echild_class c3 = classify_echild(un.registered, un.reaped_by_us, 0);
+    printf("  ③ %s（内核允许收尸，但账本没登记）\n", ec_name(c3));
     CHECK(c3 == EC_OWNERSHIP);
 }
 

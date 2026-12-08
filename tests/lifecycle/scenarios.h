@@ -22,4 +22,29 @@ void t_stopping_timeout_scan(void);
 void t_stopping_exit_evidence(void);
 void t_decide_binds_generation(void);
 
+void t_stopped_stop_req_no_transition(void);
+void t_stopped_reset_rejected(void);
+void t_stopped_resource_events_idempotent(void);
+void t_stopping_exit_ok_intermediate(void);
+void t_stopping_start_req_queue(void);
+void t_starting_duplicate_start_req(void);
+void t_running_duplicate_ready(void);
+void t_starting_exit_fail_no_restart(void);
+void t_starting_exit_sig_no_restart(void);
+void t_starting_start_timeout_with_proc(void);
+void t_running_exec_failed_ignored(void);
+void t_running_scan_noop(void);
+void t_failed_settled_scan_idempotent(void);
+void t_failed_settled_multi_start(void);
+
+void t_stopped_start_req_opens_round(void);
+void t_stopped_illegal_events_noop(void);
+void t_stopping_illegal_events_noop(void);
+void t_starting_illegal_events_noop(void);
+void t_running_illegal_events_noop(void);
+void t_failed_illegal_events_noop(void);
+
+void t_starting_deps_failed_two_paths(void);
+void t_proc_exit_ok_both_stages(void);
+
 #endif

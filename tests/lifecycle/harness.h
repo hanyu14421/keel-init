@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 
+#include "keel_invariants.h"
 #include "keel_lifecycle.h"
 
 /* 场景运行期共享状态（定义在 harness.c） */

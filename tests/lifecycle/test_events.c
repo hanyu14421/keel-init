@@ -3,6 +3,7 @@
 #include "scenarios.h"
 
 /* 10. 旧代际迟到事件：整条丢弃 */
+/* covers: none */
 void t_stale_generation(void)
 {
     keel_unit u = fresh();
@@ -27,6 +28,7 @@ void t_stale_generation(void)
 }
 
 /* 11. pending_start 只排队，不授权；兑现与 reset 过同一道门 */
+/* covers: F(term)+START_REQ, F(term)+SCAN, F(term)+PROCS_GONE */
 void t_pending_start_gate(void)
 {
     keel_unit u = fresh();

@@ -3,6 +3,7 @@
 #include "scenarios.h"
 
 /* 12. reset：TERM 拒绝，SETTLED 放行 */
+/* covers: F(term)+RESET, F(settled)+RESET */
 void t_reset_gate(void)
 {
     keel_unit u = fresh();

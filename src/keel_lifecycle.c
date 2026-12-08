@@ -149,6 +149,7 @@ static void open_round(keel_unit *u)
     u->notify_code = KEEL_NOTIFY_NONE;
     u->clear = KEEL_CLEAR_NONE;
     u->stop_timed_out = false;
+    u->stop_override = false; /* 上一轮的"已受理停止事实"不跨轮 */
     u->cause = KEEL_CAUSE_NONE;
     u->cause_locked = false;
 }
@@ -237,6 +238,7 @@ static void do_stopped(keel_unit *u, keel_input in, keel_outcome *out)
     case KEEL_EV_START_REQ:
         enter_starting(u, KEEL_PHASE_WAIT_DEPS);
         u->refs++; /* 请求入账（停止时照减） */
+        out->start_now = true; /* 开新一轮：标记必须与其它开轮路径一致 */
         out->changed = true;
         break;
     case KEEL_EV_STOP_REQ:
@@ -245,6 +247,10 @@ static void do_stopped(keel_unit *u, keel_input in, keel_outcome *out)
         if (u->refs > 0)
             u->refs--;
         out->changed = true;
+        break;
+    case KEEL_EV_RESET:
+        /* 矩阵 STOPPED + RESET = R：停着就没什么账可清，不接受 */
+        out->reset_rejected = true;
         break;
     case KEEL_EV_PROCS_GONE:
     case KEEL_EV_SCAN:
@@ -317,8 +323,14 @@ static void do_starting(keel_unit *u, keel_input in, keel_outcome *out)
     case KEEL_EV_START_TIMEOUT:
         enter_failed(u, out, KEEL_CAUSE_START_TIMEOUT, KEEL_CLEAR_NONE);
         break;
+    case KEEL_EV_RESET:
+        /* 矩阵：STARTING / RUNNING / STOPPING 的 RESET 都是 R，只记审计 */
+        out->reset_rejected = true;
+        break;
     case KEEL_EV_DEPS_FAILED:
         write_cause(u, KEEL_CAUSE_DEPENDENCY_LOST);
+        if (u->refs > 0)
+            u->refs--; /* 注 N：失效的是依赖这一来源，它自己的引用随事件撤销 */
         if (!u->proc_exists) {
             u->st = KEEL_STOPPED;
             u->phase = KEEL_PHASE_NONE;
@@ -376,9 +388,14 @@ static void do_running(keel_unit *u, keel_input in, keel_outcome *out)
         break;
     case KEEL_EV_DEPS_FAILED:
         write_cause(u, KEEL_CAUSE_DEPENDENCY_LOST);
+        if (u->refs > 0)
+            u->refs--; /* 同上：依赖来源撤销引用，落 STOPPED 才可能带 refs==0 */
         u->st = KEEL_STOPPING;
         close_satisfied(u, out);
         out->changed = true;
+        break;
+    case KEEL_EV_RESET:
+        out->reset_rejected = true; /* 矩阵：RUNNING + RESET = R */
         break;
     case KEEL_EV_PROC_EXIT_OK:
     case KEEL_EV_PROC_EXIT_FAIL:
@@ -420,6 +437,17 @@ static void landing_stopping(keel_unit *u, keel_outcome *out)
     u->st = KEEL_STOPPED;
     u->phase = KEEL_PHASE_NONE;
     out->changed = true;
+    /* 停干净了才轮到排队的那一轮：否则 pending_start 会挂在 STOPPED 上变成非法帧
+     * （I4：STOPPED 不许带 pending_start / refs）。引用已入账，这里不再加。 */
+    if (u->pending_start) {
+        u->pending_start = false;
+        open_round(u);
+        u->attempt_gen++;
+        u->st = KEEL_STARTING;
+        u->sub = KEEL_TERMINATING;
+        u->phase = KEEL_PHASE_WAIT_DEPS;
+        out->start_now = true;
+    }
 }
 
 static void do_stopping(keel_unit *u, keel_input in, keel_outcome *out)
@@ -434,6 +462,9 @@ static void do_stopping(keel_unit *u, keel_input in, keel_outcome *out)
     case KEEL_EV_STOP_REQ:
         u->stop_override = true;
         out->changed = true;
+        break;
+    case KEEL_EV_RESET:
+        out->reset_rejected = true; /* 矩阵：STOPPING + RESET = R */
         break;
     case KEEL_EV_PROC_EXIT_OK:
     case KEEL_EV_PROC_EXIT_FAIL:

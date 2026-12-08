@@ -5,8 +5,6 @@
  * 用 NOLINT 局部豁免，而不是在 CI 里关掉整条检查。 */
 #include "harness.h"
 
-#include "keel_invariants.h"
-
 #include <stdlib.h>
 
 int fails;

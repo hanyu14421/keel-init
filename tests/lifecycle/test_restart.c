@@ -3,6 +3,7 @@
 #include "scenarios.h"
 
 /* 13. 启动失败后不自动重启，即便重启策略与预算都允许 */
+/* covers: STARTING+START_TIMEOUT */
 void t_no_auto_restart_after_start_failure(void)
 {
     keel_unit u = fresh();
@@ -17,6 +18,7 @@ void t_no_auto_restart_after_start_failure(void)
 }
 
 /* 16. FAILED(SETTLED) + START_REQ：立刻开门（P0） */
+/* covers: F(settled)+START_REQ */
 void t_failed_settled_start(void)
 {
     keel_unit u = fresh();

@@ -39,6 +39,28 @@ int main(void)
     RUN(t_stopping_timeout_scan);
     RUN(t_stopping_exit_evidence);
     RUN(t_decide_binds_generation);
+    RUN(t_stopped_stop_req_no_transition);
+    RUN(t_stopped_reset_rejected);
+    RUN(t_stopped_resource_events_idempotent);
+    RUN(t_stopping_exit_ok_intermediate);
+    RUN(t_stopping_start_req_queue);
+    RUN(t_starting_duplicate_start_req);
+    RUN(t_running_duplicate_ready);
+    RUN(t_starting_exit_fail_no_restart);
+    RUN(t_starting_exit_sig_no_restart);
+    RUN(t_starting_start_timeout_with_proc);
+    RUN(t_running_exec_failed_ignored);
+    RUN(t_running_scan_noop);
+    RUN(t_failed_settled_scan_idempotent);
+    RUN(t_failed_settled_multi_start);
+    RUN(t_stopped_start_req_opens_round);
+    RUN(t_stopped_illegal_events_noop);
+    RUN(t_stopping_illegal_events_noop);
+    RUN(t_starting_illegal_events_noop);
+    RUN(t_running_illegal_events_noop);
+    RUN(t_failed_illegal_events_noop);
+    RUN(t_starting_deps_failed_two_paths);
+    RUN(t_proc_exit_ok_both_stages);
 #undef RUN
 
     sc_total = no;

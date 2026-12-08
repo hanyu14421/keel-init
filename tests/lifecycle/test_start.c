@@ -3,6 +3,7 @@
 #include "scenarios.h"
 
 /* 1. STARTING + stop 被拒 + 启动失败：cause 是失败事件、不发通知、无 pending_start */
+/* covers: STARTING+STOP_REQ, STARTING+EXEC_FAILED */
 void t_starting_stop_declined_then_exec_fail(void)
 {
     keel_unit u = fresh();
@@ -31,6 +32,7 @@ void t_starting_stop_declined_then_exec_fail(void)
 }
 
 /* 2. STARTING + stop 被受理、进程已创建 -> FAILED(USER_STOP, TERMINATING) */
+/* covers: STARTING+STOP_REQ */
 void t_starting_stop_accepted_with_proc(void)
 {
     keel_unit u = fresh();
@@ -58,6 +60,7 @@ void t_starting_stop_accepted_with_proc(void)
 }
 
 /* 3. STARTING + stop 被受理、进程尚未创建 -> STOPPED(USER_STOP) */
+/* covers: STARTING+STOP_REQ */
 void t_starting_stop_accepted_no_proc(void)
 {
     keel_unit u = fresh();
@@ -70,6 +73,7 @@ void t_starting_stop_accepted_no_proc(void)
 }
 
 /* 14. 启动超时：无进程 -> SETTLED；有进程 -> TERMINATING */
+/* covers: STARTING+START_TIMEOUT */
 void t_start_timeout_both(void)
 {
     keel_unit a = fresh();
@@ -86,4 +90,128 @@ void t_start_timeout_both(void)
     CHECK(b.st == KEEL_FAILED);
     CHECK(b.sub == KEEL_TERMINATING);
     CHECK(keel_check_code(&b) == 5);
+}
+
+/* covers: STARTING+START_REQ */
+void t_starting_duplicate_start_req(void)
+{
+    keel_unit u = fresh();
+    unsigned g;
+
+    step(&u, ev(KEEL_EV_START_REQ));
+    g = u.attempt_gen;
+    keel_outcome o = step(&u, ev(KEEL_EV_START_REQ));
+
+    CHECK(u.st == KEEL_STARTING);          /* 幂等：不开新轮 */
+    CHECK(u.phase == KEEL_PHASE_WAIT_DEPS);
+    CHECK(u.refs == 2);                    /* 只加引用 */
+    CHECK(u.attempt_gen == g);
+    CHECK(!o.start_now);
+    CHECK(keel_check_invariants(&u) == 0);
+}
+
+/* covers: STARTING+READY, RUNNING+READY */
+void t_running_duplicate_ready(void)
+{
+    keel_unit u = fresh();
+    unsigned g;
+
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    (void)step(&u, ev(KEEL_EV_READY));     /* STARTING + READY → RUNNING */
+    g = u.attempt_gen;
+
+    keel_outcome o = step(&u, ev(KEEL_EV_READY)); /* RUNNING + READY → 无转换 */
+    CHECK(u.st == KEEL_RUNNING);
+    CHECK(u.satisfied);
+    CHECK(!o.changed);
+    CHECK(o.notify == KEEL_NOTIFY_NONE);
+    CHECK(u.notified_gen == 0);            /* 幂等：不发第二次 */
+    CHECK(u.attempt_gen == g);
+    CHECK(keel_check_invariants(&u) == 0);
+}
+
+/* covers: STARTING+PROC_EXIT_FAIL */
+void t_starting_exit_fail_no_restart(void)
+{
+    keel_unit u = fresh();
+    u.restart_allowed = true;
+    u.budget_ok = true;                    /* 预算充足也不许重试（裁定：禁止启动失败自动重启） */
+
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    (void)step(&u, evp(KEEL_EV_PROC_EXIT_FAIL, 3));
+
+    CHECK(u.st == KEEL_FAILED);
+    CHECK(u.sub == KEEL_TERMINATING);      /* 注 A：先进 FAILED 收尾 */
+    CHECK(u.cause == KEEL_CAUSE_EXIT_FAILURE);
+    CHECK(u.exit_status == (3 << 8));
+
+    step(&u, ev(KEEL_EV_PROCS_GONE));
+    CHECK(u.st == KEEL_FAILED);
+    CHECK(u.sub == KEEL_SETTLED);
+    CHECK(u.cause == KEEL_CAUSE_EXIT_FAILURE); /* 不改写成 RESTART_EXHAUSTED */
+    CHECK(u.phase == KEEL_PHASE_NONE);          /* 不进 WAIT_RESTART */
+    CHECK(keel_check_invariants(&u) == 0);
+}
+
+/* covers: STARTING+PROC_EXIT_SIG */
+void t_starting_exit_sig_no_restart(void)
+{
+    keel_unit u = fresh();
+    u.restart_allowed = true;
+    u.budget_ok = true;
+
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    step(&u, evp(KEEL_EV_PROC_EXIT_SIG, 9));
+
+    CHECK(u.st == KEEL_FAILED);
+    CHECK(u.cause == KEEL_CAUSE_SIGNAL);
+    CHECK(u.exit_status == 9);             /* 信号号在低 7 位 */
+
+    step(&u, ev(KEEL_EV_PROCS_GONE));
+    CHECK(u.sub == KEEL_SETTLED);
+    CHECK(u.cause == KEEL_CAUSE_SIGNAL);
+    CHECK(keel_check_invariants(&u) == 0);
+}
+
+/* covers: STARTING+START_TIMEOUT */
+void t_starting_start_timeout_with_proc(void)
+{
+    keel_unit u = fresh();
+
+    step(&u, ev(KEEL_EV_START_REQ));
+    step(&u, ev(KEEL_EV_PROC_CREATED));
+    step(&u, ev(KEEL_EV_START_TIMEOUT));
+
+    CHECK(u.st == KEEL_FAILED);
+    CHECK(u.sub == KEEL_TERMINATING);      /* 有进程 → 不能直接 SETTLED */
+    CHECK(u.cause == KEEL_CAUSE_START_TIMEOUT);
+
+    step(&u, ev(KEEL_EV_PROCS_GONE));
+    CHECK(u.st == KEEL_FAILED);
+    CHECK(u.sub == KEEL_SETTLED);
+    CHECK(u.cause == KEEL_CAUSE_START_TIMEOUT);
+    CHECK(keel_check_invariants(&u) == 0);
+}
+
+/* covers: STARTING+PROCS_GONE, STARTING+RESET */
+void t_starting_illegal_events_noop(void)
+{
+    keel_unit u = fresh();
+
+    step(&u, ev(KEEL_EV_START_REQ));
+    unsigned g = u.attempt_gen;
+
+    keel_outcome a = step(&u, ev(KEEL_EV_PROCS_GONE));
+    CHECK(!a.changed);
+    CHECK(u.st == KEEL_STARTING);
+    CHECK(u.attempt_gen == g);
+
+    keel_outcome b = step(&u, ev(KEEL_EV_RESET));
+    CHECK(b.reset_rejected);                  /* 矩阵：STARTING + RESET = R */
+    CHECK(!b.changed);
+    CHECK(u.st == KEEL_STARTING);
+    CHECK(keel_check_invariants(&u) == 0);
 }

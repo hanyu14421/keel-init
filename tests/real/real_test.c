@@ -244,6 +244,12 @@ static int spawn(struct proc *p, const char *mode, const char *extra)
     }
     pid_t pid = fork();
     if (pid < 0) {
+        close(np[0]);
+        close(np[1]);
+        close(cp[0]);
+        close(cp[1]);
+        close(ep[0]);
+        close(ep[1]);
         return -1;
     }
     if (pid == 0) {

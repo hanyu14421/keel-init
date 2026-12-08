@@ -15,6 +15,9 @@ meson setup build && ninja -C build
 需要 C18（gcc ≥ 11 就行）、Meson ≥ 1.3、Ninja。构建带 `-Wall -Wextra -Werror -Wswitch-enum`；
 任何文件不得超过 700 行（`./scripts/check_lines.sh`，CI 同款检查）。
 
+产物是**真静态**：`meson.build` 显式传 `-static`，`file build/keel-init` 应显示
+`statically linked`（冒烟测试会核对这一条，不只是相信配置）。
+
 ## 跑
 
 ```sh
@@ -60,6 +63,10 @@ boom
 2. **超时不等于干净**——靠 SIGKILL 才收掉的，终态记 `STOP_TIMEOUT`（视图 `FAILED`），不写成"正常停止"。
 3. **`FAILED` 是视图不是状态**——存储只有 `STOPPED/STARTING/RUNNING/STOPPING` 四个，
    判定是 `state == STOPPED && reason ∈ 失败集`。
+4. **主进程退出 ≠ 整组清空**——`command = "sleep 3 &"` 这种写法，shell 立刻退出但后台子进程还活着。
+   管理器不会就此落终态，而是停在 `STOPPING` 等整组消失，日志里能看见
+   `停在 STOPPING 等清空` → `进程组 N 已清空` → `落 STOPPED`。清不掉的（例如不可中断睡眠）
+   SIGKILL 后再等一轮仍空不掉，就挂 `quarantined`（仍是 `STOPPING`，如实记录，不假装停干净）。
 
 ## 当 PID 1 验（不需要 docker）
 
@@ -86,6 +93,7 @@ smoke: 全部通过
 | 日志里 `未知键 … 拒绝加载` | 键拼错，或用了 M1 还没实现的键 |
 | 退出码 127 + `通常是命令不存在` | `command` 里的程序不存在（M1 走 `/bin/sh`，所以这不算 exec 失败） |
 | 退出码 1 + 日志 `关机总超时` | 有进程连 SIGKILL 都没清掉——如实报失败，不假装干净 |
+| 退出码 1 + `打不开单元目录` | 配置缺失按错误处理：PID 1 不许"看起来正常退出" |
 
 ## 设计文档（先定稿，再写码；仍在收敛）
 

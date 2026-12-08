@@ -24,7 +24,8 @@ enum stop_reason {
     R_EXIT_SUCCESS,      /* 退出码 0 */
     R_EXIT_FAILURE,      /* 非 0 退出码 */
     R_SIGNAL,            /* 被信号杀死 */
-    R_EXEC_FAILED,       /* exec 失败（子进程 127 兜底） */
+    R_EXEC_FAILED,       /* exec 失败（exec 系统调用本身失败） */
+    R_START_FAILED,      /* fork/pipe 等创建失败，进程根本没起来 */
     R_STOP_TIMEOUT,      /* 停止超时后才消失 */
     R_RESTART_EXHAUSTED, /* 重启次数超限，不再自动重启 */
     R_USER_STOP,         /* 管理器收到了终止信号 */
@@ -39,7 +40,10 @@ struct unit {
     int stop_timeout_ms;
 
     enum unit_state state;
-    pid_t pid;                 /* 0 表示没有子进程 */
+    pid_t pid;                 /* 主进程；0 表示主进程已不在 */
+    pid_t pgid;                /* 本轮的服务进程组 = 首个子进程自己 setsid 后的 pid */
+    bool main_gone;            /* 主进程已退出，但进程组可能还有成员 */
+    bool quarantined;          /* 整组清不掉，挂在 STOPPING 上（不是第六态） */
     int log_fd;
     int64_t restart_at_ms;     /* STARTING(WAIT_RESTART) 的到期时刻，-1 表示无 */
     int64_t kill_at_ms;        /* STOPPING 里 SIGKILL 的到期时刻，-1 表示无 */
@@ -83,6 +87,7 @@ struct unit *unit_by_name(const char *name);
 const char *state_name(enum unit_state s);
 const char *reason_name(enum stop_reason r);
 bool unit_is_failed(const struct unit *u);
+bool unit_group_alive(const struct unit *u);
 
 /* proc.c */
 int unit_start(struct unit *u);
@@ -90,5 +95,7 @@ void unit_signal(struct unit *u, int sig);
 void unit_begin_stop(struct unit *u);
 void unit_on_exit(struct unit *u, int wstatus);
 int reap_children(void);
+void unit_check_groups(void);
+void unit_recover_after_start_failure(struct unit *u);
 
 #endif /* KEEL_H */

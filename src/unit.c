@@ -2,6 +2,7 @@
  * 未知键按"硬失败"处理——宁可拒绝加载，也不猜它的意思。 */
 #define _GNU_SOURCE
 #include <ctype.h>
+#include <limits.h>
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -33,6 +34,7 @@ const char *reason_name(enum stop_reason r)
     case R_EXIT_FAILURE: return "EXIT_FAILURE";
     case R_SIGNAL:       return "SIGNAL";
     case R_EXEC_FAILED:  return "EXEC_FAILED";
+    case R_START_FAILED: return "START_FAILED";
     case R_STOP_TIMEOUT: return "STOP_TIMEOUT";
     case R_RESTART_EXHAUSTED: return "RESTART_EXHAUSTED";
     case R_USER_STOP:    return "USER_STOP";
@@ -51,6 +53,7 @@ bool unit_is_failed(const struct unit *u)
     case R_EXIT_FAILURE:
     case R_SIGNAL:
     case R_EXEC_FAILED:
+    case R_START_FAILED:
     case R_STOP_TIMEOUT:
     case R_RESTART_EXHAUSTED:
         return true;
@@ -100,20 +103,29 @@ static void strip_quotes(char *s)
     }
 }
 
-/* "10s" / "500ms" / "10"（秒） → 毫秒 */
+/* "10s" / "500ms" / "10"（秒） → 毫秒。范围先行，再乘，避免有符号溢出。 */
 static bool parse_timeout_ms(const char *v, int *out)
 {
+    errno = 0;
     char *end = NULL;
     long n = strtol(v, &end, 10);
-    if (end == v || n < 0)
+    if (end == v || errno == ERANGE || n < 0)
         return false;
+
+    long ms;
     if (strcmp(end, "ms") == 0)
-        *out = (int)n;
-    else if (*end == '\0' || strcmp(end, "s") == 0)
-        *out = (int)(n * 1000);
-    else
+        ms = n;
+    else if (*end == '\0' || strcmp(end, "s") == 0) {
+        if (n > (long)(INT_MAX / 1000))
+            return false;
+        ms = n * 1000;
+    } else
         return false;
-    return *out >= 0;
+
+    if (ms > INT_MAX)
+        return false;
+    *out = (int)ms;
+    return true;
 }
 
 static int load_one(const char *path, const char *name, const char *logdir, int mgr_fd)

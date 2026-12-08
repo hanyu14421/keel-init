@@ -43,6 +43,17 @@ static void arm_timer(int tfd)
     if (g_closing && g_stop_deadline_ms >= 0 && (next < 0 || g_stop_deadline_ms < next))
         next = g_stop_deadline_ms;
 
+    /* 有单元在等"进程组清空"时，清空不会产生 SIGCHLD（非 PID 1 模式下孤儿由系统 init 收尸），
+     * 所以必须自己按短周期复核，否则只能等到下一个无关事件。 */
+    for (int i = 0; i < g_unit_count; i++) {
+        const struct unit *u = &g_units[i];
+        if (u->main_gone && u->state == U_STOPPING) {
+            int64_t poll = mono_ms() + 200;
+            if (next < 0 || poll < next)
+                next = poll;
+        }
+    }
+
     struct itimerspec its;
     memset(&its, 0, sizeof its);
     if (next >= 0) {
@@ -62,15 +73,39 @@ static void handle_deadlines(void)
 
         if (u->restart_at_ms >= 0 && now >= u->restart_at_ms) {
             u->restart_at_ms = -1;
-            if (u->state == U_STARTING)
-                (void)unit_start(u);
+            if (u->state == U_STARTING && unit_start(u) < 0) {
+                log_err(u->log_fd, "重启尝试失败，转入退避重试（限流同款）");
+                unit_recover_after_start_failure(u);
+            }
             continue;
         }
+
         if (u->kill_at_ms >= 0 && now >= u->kill_at_ms) {
-            u->kill_at_ms = -1;
-            u->kill_sent = true;
-            log_err(u->log_fd, "停止超时，发 SIGKILL（整组 %d）", (int)u->pid);
-            unit_signal(u, SIGKILL);
+            if (u->state != U_STOPPING) {
+                u->kill_at_ms = -1;
+                continue;
+            }
+
+            /* 主进程已退、只在等整组时：先复核是否其实已经空了（僵尸会让探测失真） */
+            if (u->main_gone && !unit_group_alive(u)) {
+                u->kill_at_ms = -1;
+                unit_check_groups(); /* 已清空就当场落点，不再等下一个事件 */
+                continue;
+            }
+
+            if (!u->kill_sent) {
+                u->kill_sent = true;
+                u->kill_at_ms = now + 2000;
+                log_err(u->log_fd, "停止宽限期到，发 SIGKILL（整组 %d）", (int)u->pgid);
+                unit_signal(u, SIGKILL);
+            } else {
+                /* 发过 SIGKILL 还清不掉（例如不可中断睡眠）：如实挂 quarantined */
+                u->kill_at_ms = -1;
+                u->quarantined = true;
+                log_err(u->log_fd,
+                        "SIGKILL 后进程组 %d 仍未清空：挂 quarantined（停在 STOPPING，如实记录）",
+                        (int)u->pgid);
+            }
         }
     }
 }
@@ -165,15 +200,22 @@ int main(int argc, char **argv)
     epoll_ctl(epfd, EPOLL_CTL_ADD, tfd, &ev);
 
     int loaded = units_load(unitdir, logdir);
-    if (loaded < 0)
-        return 0; /* 目录不存在：当作"没事可做"，不是错误 */
+    if (loaded < 0) {
+        /* 配置缺失是错误，不是"没事可做"：不能让 PID 1 看起来正常退出 */
+        log_err(g_mgr_fd, "单元目录 %s 不可用，退出码 1（缺配置不当作成功）", unitdir);
+        log_close(g_mgr_fd);
+        return 1;
+    }
     log_msg(g_mgr_fd, "加载单元 %d 个（目录 %s）", loaded, unitdir);
 
     for (int i = 0; i < g_unit_count; i++) {
         struct unit *u = &g_units[i];
         if (u->stop_timeout_ms > max_timeout_ms)
             max_timeout_ms = u->stop_timeout_ms;
-        (void)unit_start(u);
+        if (unit_start(u) < 0) {
+            log_err(g_mgr_fd, "单元 %s 首次启动失败（%s）", u->name, reason_name(u->reason));
+            unit_recover_after_start_failure(u);
+        }
     }
 
     int rc = 0;
@@ -220,7 +262,7 @@ int main(int argc, char **argv)
             bool busy = false;
             for (int i = 0; i < g_unit_count; i++)
                 if (g_units[i].state != U_STOPPED)
-                    busy = true;
+                    busy = true; /* quarantined 也仍是 STOPPING，所以这里自然算"没清空" */
 
             if (!busy) {
                 if (!stop_reported) {

@@ -223,7 +223,6 @@ static void finish_process(keel_rt *rt, keel_rt_unit *u, int wstatus)
 {
     close_fd(&u->notify_fd);
     close_fd(&u->cmd_wfd);
-    close_fd(&u->exec_fd);
     u->pid = 0;
     u->handshake_deadline = 0;
     u->start_deadline = 0;
@@ -236,10 +235,11 @@ static void finish_process(keel_rt *rt, keel_rt_unit *u, int wstatus)
         dispatch_and_act(rt, u, KEEL_EV_EXEC_FAILED, u->exec_errno);
         return;
     }
-    if (u->exec_pending) {
+    if (u->exec_pending && u->exec_fd >= 0) {
         /* 进程已经死了但握手还没处理：先补读一次 fd 5，不能凭"没读到"就判失败。
          * EOF → exec 其实成功（只是 EOF 与 SIGCHLD 同时到），补投 PROC_CREATED 再走退出；
-         * 有数据 → 真的 exec 失败；读失败 → 按失败记账。 */
+         * 有数据 → 真的 exec 失败；读失败 → 按失败记账。
+         * 通道已被本帧的通道排空收走时不再补读（那时 exec_pending 已为假）。 */
         char b[64];
         ssize_t r = read(u->exec_fd, b, sizeof b - 1U);
         u->exec_pending = false;
@@ -263,6 +263,7 @@ static void finish_process(keel_rt *rt, keel_rt_unit *u, int wstatus)
             return;
         }
     }
+    close_fd(&u->exec_fd);
 
     keel_event ev = KEEL_EV_PROC_EXIT_OK;
     int payload = 0;

@@ -60,6 +60,17 @@ static bool log_has(size_t mark, const char *pattern)
     return strstr(g_buf + mark, pattern) != NULL;
 }
 
+/* 轨迹断言失败时把这一段原样打到 stderr：
+ * "为什么没出现这一帧"必须看真轨迹，不能猜。 */
+static void dump_since(size_t mark)
+{
+    (void)fflush(g_log);
+    if (g_len <= mark)
+        return;
+    (void)fprintf(stderr, "--- trace since mark ---\n%.*s\n", (int)(g_len - mark),
+                  g_buf + mark);
+}
+
 #define CHECK(cond)                                                            \
     do {                                                                       \
         if (cond) {                                                            \
@@ -114,6 +125,8 @@ static void rt11(char *probe)
     while (now_ms() < end && !is_settled_or_stopped(u))
         (void)keel_rt_run(&rt, 20);
     /* 轨迹必须能看出整条链：EXEC 握手成功 → WAIT_READY → RUNNING → 退出 */
+    if (!log_has(mark, "STARTING(WAIT_READY)"))
+        dump_since(mark);
     CHECK(log_has(mark, "STARTING(WAIT_READY)"));
     CHECK(log_has(mark, "RUNNING(-)"));
     CHECK(u->ready_seen);

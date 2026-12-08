@@ -342,24 +342,53 @@ satisfied = f(state, type_config, reason, quarantined, closing)
 
 ## 7. 每个单元维护的字段
 
+字段分**两组**，界线是"它描述过程，还是描述这一轮的结论"：
+
+- **过程组**：任何状态下都可能变，描述"现在在干什么"；
+- **终态记录组**：只由落点（[`LANDING.md`](LANDING.md) 第 4 节）一处写入，之后只读，直到下一轮启动把它当历史带走。**`FAILED` 视图（第 1 节）的全部输入都在这一组里。**
+
+```c
+struct unit {
+    /* 过程组：随四态变化 */
+    ...
+    /* 终态记录组：唯一写者是 landing */
+    struct { reason_t reason; bool stop_timed_out;
+             int last_exit_status; bool has_exit_status;
+             int last_exec_error; fail_snapshot_t last_failure; } terminal;
+};
+```
+
+**为什么把它们从四态里摘出来**：dinit 把这批事实随手写在"正在进行的动作"里，于是"为什么结束"由"谁在收尾"决定。改成穷尽往外搬之后，这批字段的用途只剩三种——`is_failed()`、展示"上回怎么停的"、给依赖者算 `satisfied`——写作入口也只剩一个：
+
+| dinit 里散在四态/动作里的东西 | 在我们这儿归终态 | 依据 |
+|---|---|---|
+| "要不要重启"的判据（`stopped()` 一个表达式、`do_stop()` 一段 if 链，两份） | 落点判决第 4 行**一处** | `LANDING.md` 第 6 节 |
+| 本轮结束成因 `stop_reason`（`stopped` / `failed_to_start` / `do_stop` 各写一次） | `terminal.reason`，由结束事件类型定，**不许调用方传入** | `LANDING.md` 第 4 节末 |
+| 退出证据（dinit 在 child watcher 里随手写） | `terminal.last_exit_status` / `has_exit_status` | 4.8 |
+| 停止超时（dinit 只作为 `TIMEDOUT` 一种 reason） | `terminal.stop_timed_out` 单独记事实 | 4.4 |
+| 上一轮失败快照 | `terminal.last_failure` | 第 6 节 |
+| "只由外部请求离开"的出门规则 | 终态自己的规则，四态里不重复写 | 4.2 |
+
+**唯一不搬的一项：`WAIT_RESTART`（等重启退避）仍留在 `STARTING` 子阶段。** dinit 把它放在 `STARTING` 里（`baseproc-service.cc:326 restart_ps_process()` 装机 `process_timer`），但退避期间它已经 `started()` 对外报 `STARTED`——依赖者以为服务活着。我们不学这个漂移：退避期间报 `STARTING` 且 `satisfied=false`，依赖者照旧等。
+
 | 字段 | 性质 | 谁能写 |
 |---|---|---|
-| `state` | 主状态 | 只有 `transition.c` |
+| `state` | 主状态（存储四态之一） | 只有 `transition.c` |
 | `phase` | 子阶段，审计用 | 只有 `transition.c` |
-| `reason` | 当前终态成因 | 只有 `transition.c`（进入终态时、或 reset） |
+| `terminal.reason` | 终态成因（`FAILED` 视图的判据之一） | 只有 landing；`reset` 是唯一例外 |
 | `satisfied` | 当前可用性，派生只读 | 无人可写，转换后重算 |
 | `milestone_reached` | 历史达成事实 | 转换置位；仅配置重载清零 |
 | `quarantined` | 清理卡死标签，只读 | 只有 `transition.c` |
 | `attempt_gen` | 启动尝试 epoch | 首次启动进入 `WAIT_DEPS`、或旧尝试清理完成并决定进入 `WAIT_RESTART` 时递增；退避到期不递增 |
 | `resource_gen` | 资源代数 | 资源重开/重整时递增 |
 | `config_gen` | 配置代数 | 重载递增 |
-| `last_exit_status` | 原始退出证据 | 仅真实进程结束时写（4.8） |
-| `has_exit_status` | 是否存在真实退出证据 | 与 `last_exit_status` 同写 |
-| `last_exec_error` | exec 系统调用错误 | 仅 exec 失败时写 |
+| `terminal.last_exit_status` | 原始退出证据 | 仅真实进程结束、且落终态时写（4.8） |
+| `terminal.has_exit_status` | 是否存在真实退出证据 | 与 `last_exit_status` 同写 |
+| `terminal.last_exec_error` | exec 系统调用错误 | 仅 exec 失败并落终态时写 |
 | `last_transition_time` | 时间戳 | 仅主状态切换时写 |
-| `last_failure` | 上一轮失败快照 | 新的失败覆盖时写 |
+| `terminal.last_failure` | 上一轮失败快照 | 落终态且视图为 `FAILED` 时写 |
 | `reload_pending` | 有配置变更待生效 | 重载时置位 |
-| `stop_timed_out` | 本轮停止已超时 | 停止超时时置位；新尝试清零 |
+| `terminal.stop_timed_out` | 本轮停止是超时收尾的（终态佐证） | 停止超时时置位、落终态定稿；新尝试清零 |
 | `stop_override` | 用户显式停止意图 | `stop` 置位；新外部需求清除（10.6） |
 | `pin_start` | 钉在运行态（dinit `pinned_started`）：期望态为 `STOPPED` 也拒绝停止 | `start --pin` 置位；只有 `unpin` 与关机时清除 |
 | `pin_stop` | **派生**：`user_pin_stop \|\| part_of_pins ≠ ∅`。钉在停止态（dinit `pinned_stopped`）：期望态为 `STARTED` 也拒绝启动 | 无人直接写，由下面两行算出 |
@@ -379,7 +408,7 @@ satisfied = f(state, type_config, reason, quarantined, closing)
 
 ---
 
-## 9. 资源对象生命周期（与五态正交）
+## 9. 资源对象生命周期（与主状态正交）
 
 socket 与 timer 是**独立对象**，有自己的状态机与自己的代际：
 
@@ -656,26 +685,4 @@ for (auto *svc : records) { svc->stop(false); svc->unpin(); }   // stop_all_serv
 
 ## 12. 原则（可被引用的条文）
 
-1. 五个主状态是上限，不增不减。
-2. 状态只能由 `transition.c` 改写；任何其它路径都是 bug。
-3. 子阶段只审计，不决策；主状态切换即清零。
-4. 终态必须"干净"进入：无进程、cgroup 空、无在途动作。
-5. **超时不是干净。** 没有任何路径可以靠超时伪造终态；清不掉的落 `STOPPING (quarantined)`。
-6. 终态只由外部请求离开；时间不许（`timer-restart-failed` 除外）。
-7. `reset` 清失败、不清历史；`milestone_reached` 只由配置重载原子清零。
-8. 终态里 `reason` 不被覆盖；唯一例外是 `reset`（`CLEARED`）。时间戳只在状态真正变化时写一次。
-9. **没有新的进程退出，就不许覆盖 `last_exit_status`**；exec 错误另立 `last_exec_error`。
-10. `satisfied` 是当前可用性，`milestone_reached` 是历史达成；两者都不可直接写。
-11. `depends-on` 看 `satisfied`，`depends-ms` 看 `milestone_reached`；不共用返回值。
-12. `desired_state` 由公式推出（不学 dinit 做成可写字段，避免两个真源）；`closing` 与 `stop_override` 改写期望态，`pin` **不改写期望态，只封住转换**；关闭期间 `refs` 只减不增。
-13. `ACTIVATION` 是 HOLD 语义，释放点只能是**该轮生命周期结束**；`socket_refs` 按对象计、幂等；被拒的激活立即释放。早放必抖，晚放必永不停。
-14. `part-of` 不产生启动引用；`INTERNAL` 只许两个来源。
-15. 代际分三类，各校验各的；socket 事件只看 `resource_gen`，不看 `attempt_gen`。
-16. **"请求是否受理"与"是否发生状态转换"是两件独立的事**。被拒绝的请求：不入账引用、不改 `state`/`phase`/`reason`/时间戳/生命周期/退出证据，只写一条拒绝审计（来源、代际、原因）。被受理的请求照 10.2 增减引用，即使它不产生任何状态转换（幂等）。把这两件事混成一句"零副作用"，必然丢掉该减的那一份引用。
-17. `closing` 之后全系统不可再激活；关机不允许声称"全部干净停止"。
-18. **任何 `FAILED` 必须带可追溯的失败原因与对应证据**。只有发生过真实进程退出时，才要求存在 `last_exit_status`（配 `has_exit_status`）；exec 失败、启动超时等**从未创建进程**的情形，证据是 `last_exec_error` 或超时记录，不是退出码。任何情形都**不许编造退出码**。
-19. 停止有五个来源、五条路径：手动（`stop_override`）、依赖失效（`DEPENDENCY_LOST`）、父级停止（`PART_OF_STOP` + `pin_stop`）、引用归零（`INTERNAL_RELEASE` 及激活释放的求和）、关机（`MANAGER_SHUTDOWN`）。**只有手动来源能写 `stop_override`**；不许把它们压成一条优先级阶梯。
-20. `INTERNAL` 只能由持有者经 `INTERNAL_RELEASE` 释放；`MANAGER_SHUTDOWN` 是管理器级停止，不得复用用户手动停止规则，也不得被 `refuse-manual-stop` 挡住。
-21. 停止期间受理的启动意图**不是垃圾**：它要么在清理完成后兑现，要么明确作废并留下痕迹；**不许无声消失**，也不许在旧实例消失之前兑现。
-22. `pin` 不是"意思变了"，而是"意思没变、暂时不执行"：`pin_stop` 让期望态 `STARTED` 也拒绝启动，`pin_start` 让期望态 `STOPPED` 也拒绝停止，`dept_pin_start` 沿 `depends-on` 传递。解除只有四条路径——`unpin`、`start --unpin`、`part-of` 父级重启的配对解除、关机强解；**没有"需求到达自动解除"**。`--force` 改得了期望态，改不了 `pin`。
-23. **不另造机制**：新概念先问 dinit 有没有（10.9 那张表），有就用它的名字和语义；没有才写新增理由。目前真正新增的只有 `ACTIVATION`、`INTERNAL`、`closing` 三项，加上 `FAILED` 这个**派生视图**（不算存储态）。
+已拆分为独立文件：[`PRINCIPLES.md`](PRINCIPLES.md)。编号稳定，引用写"原则 N"。

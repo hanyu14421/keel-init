@@ -142,16 +142,27 @@ static void report(unsigned long long seed, unsigned at)
  *   FAILED   + PROCS_GONE/SCAN settle_and_decide 里兑现 pending_start
  *   FAILED   + RESET           清账后经 enter_starting 开轮
  * 判定要求三件事同时成立：前置 (原状态, 事件) 合法、落点形态是开轮形态、恰好 +1。 */
-static bool legal_open_round(int st, keel_event e)
+static bool legal_open_round(const keel_unit *pre, keel_event e)
 {
+    const int st = (int)pre->st;
+    const bool settled_pre = is_settled(pre);
+
     switch (e) {
     case KEEL_EV_START_REQ:
-        return st == (int)KEEL_STOPPED || st == (int)KEEL_FAILED;
+        /* STOPPED 直接开轮；FAILED 必须已 SETTLED 且资源真干净（"立刻开门"的门槛） */
+        if (st == (int)KEEL_STOPPED)
+            return true;
+        return st == (int)KEEL_FAILED && pre->sub == KEEL_SETTLED && settled_pre;
     case KEEL_EV_PROCS_GONE:
     case KEEL_EV_SCAN:
-        return st == (int)KEEL_STOPPING || st == (int)KEEL_FAILED;
+        /* 这两种事件只有在兑现排队请求时才开轮，所以 pending_start 必须为真 */
+        if (st == (int)KEEL_STOPPING)
+            return pre->pending_start;
+        /* FAILED 侧走 settle_and_decide：同样要排队请求，且要满足 SETTLED 门槛 */
+        return st == (int)KEEL_FAILED && pre->pending_start;
     case KEEL_EV_RESET:
-        return st == (int)KEEL_FAILED;
+        /* reset 只在 FAILED(SETTLED) 且资源干净时接受 */
+        return st == (int)KEEL_FAILED && pre->sub == KEEL_SETTLED && settled_pre;
     default:
         return false;
     }
@@ -166,6 +177,7 @@ static int run_seed(unsigned long long seed, unsigned steps)
     rng_state = seed ? seed : 1ull;
 
     for (unsigned i = 1; i <= steps && bad == 0; i++) {
+        keel_unit pre = u;                 /* 前置快照：P1 要看完整条件，不是只看状态 */
         snap_t before = snap(&u);
         bool pre_settled = is_settled(&u);
         bool pre_failed = u.st == KEEL_FAILED;
@@ -223,8 +235,10 @@ static int run_seed(unsigned long long seed, unsigned steps)
                        after.attempt_gen - before.attempt_gen, before.attempt_gen,
                        after.attempt_gen);
                 bad++;
-            } else if (!legal_open_round(before.st, e)) {
-                printf("P1 非法开轮入口: st=%d + %s\n", before.st, ev_name(e));
+            } else if (!legal_open_round(&pre, e)) {
+                printf("P1 前置条件不成立却开轮: st=%d sub=%d pend=%d settled=%d + %s\n",
+                       before.st, before.sub, before.pending_start, pre_settled,
+                       ev_name(e));
                 bad++;
             } else if (after.st != (int)KEEL_STARTING ||
                        after.phase != (int)KEEL_PHASE_WAIT_DEPS ||

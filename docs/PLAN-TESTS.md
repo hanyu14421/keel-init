@@ -348,3 +348,23 @@ S4 的产出要被如实读成两句话，不能混成一句：
 - 其余（`:137`、`:248` 等）是防御分支，正常路径下不可达，测它要先造非法帧。
 
 **不设 90%/95% 硬门槛**。补哪些先按上面第二、三类排，补完再谈阈值。
+
+### 13.8 P1 前置条件收紧与判别力验证
+
+`tests/prop/prop_test.c` 的 `legal_open_round(const keel_unit *pre, keel_event e)` 现在吃整帧，
+按开轮入口逐条查必要前置：
+
+- `STOPPED + START_REQ`：无条件合法（停着就是可以重开）。
+- `FAILED + START_REQ`：必须 `sub == SETTLED` 且 `is_settled(pre)` 为真（"立刻开门"的门槛）。
+- `STOPPING + PROCS_GONE/SCAN`：必须 `pending_start` 为真（否则落 `STOPPED`，不该开轮）。
+- `FAILED + PROCS_GONE/SCAN`：必须 `pending_start` 为真（`settle_and_decide` 里兑现排队的分支）。
+- `FAILED + RESET`：必须 `sub == SETTLED` 且 `is_settled(pre)` 为真（reset 的门槛）。
+- 其余组合一律非法。
+
+判别力验证（临时变异，未提交）：把 `landing_stopping()` 里的 `if (u->pending_start)` 反转成
+`if (!u->pending_start)` 后跑 `0x5EED`，P1 立刻报
+`P1 前置条件不成立却开轮: st=1 sub=0 pend=0 settled=1 + PROC_EXIT_FAIL`；改回源码后三个种子恢复 0 失败。
+另外确认这条检查本身在跑：同一变异流程里打印开轮命中，`0x5EED` 的 200 步里命中 33 次。
+
+**提交卫生**：`13828f8` 误把仓库根目录的 `keel_lifecycle.c.gcov` 入库（手动跑 gcov 留下的产物），
+已 `git rm --cached` 删除，并在 `.gitignore` 增加 `*.gcov`。覆盖率脚本本身也只在 `build-cov` 里写 `.gcov` 且跑完即删。

@@ -74,12 +74,14 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 
 **注 F：`quarantined` 状况下的 `RESET`**。`reset --force` 只清 `MANUAL` 引用、重启计数、`last_failure`，**状态保持 `STOPPING (quarantined)` 不变**，审计记录"已清账，但仍处于隔离，需人工处理残留"。这是**部分生效**，不是"reset 成功"——因为残留进程还在，宣称它已恢复就是撒谎。
 
-**注 H：`STOP_REQ` 在 `STARTING` / `RUNNING` 的处理 = `STATE.md` 10.6 的规则表与引用所有权规则**。
+**注 H：`STOP_REQ(source=manual)` 在 `STARTING` / `RUNNING` 的处理 = `STATE.md` 10.6 的规则表与引用所有权规则。本注只规定用户 `keel-ctl stop`，不得把 `internal`、`part-of`、`dependency-lost` 或 `closing` 的停止事件套用到手动停止授权规则。**
 
 - 普通 `stop` 遇到 `DEPENDENCY` 引用 → 拒绝转换；`--force` 必须先向依赖者传播 `DEPENDENCY_LOST`，由依赖者自己的停止流程释放引用，禁止直接清空 `required_by`。
 - 存在 `INTERNAL` 引用 → 普通 `stop` 与 `stop --force` 均拒绝，报告持有者；必须先解除 target 成员保持或重启接管持有。
 - 没有 `DEPENDENCY` / `INTERNAL` 阻挡时 → 撤销 `MANUAL` 与当前 `ACTIVATION` 来源，置 `stop_override`，进 `STOPPING`（`STARTING` 阶段若进程尚未创建则直接落 `STOPPED(USER_STOP)`，见注 G）。
 - 被 `refuse-manual-stop`、`closing` 或 `quarantined` 拦住的情形按 `STATE.md` 10.6 表格处理。
+
+`STOP_REQ` 的其他来源（`internal`、`part-of`、`dependency-lost`、`closing`）必须分别定义其传播、引用释放与授权规则；它们不是用户手动停止，不能设置或清除代表用户意志的 `stop_override`。在这些来源的专属规则写入转换矩阵前，不得把它们直接复用本注的 `manual` 分支。
 
 判据不是简单的 `sum(refs)`：必须同时检查引用类别及其所有者。`ACTIVATION` 可被显式用户停止撤销；`DEPENDENCY` 需要依赖失效传播；`INTERNAL` 只能由其持有者解除。
 

@@ -32,6 +32,13 @@ FAILURE_SET = { EXIT_FAILURE, SIGNAL, START_TIMEOUT, EXEC_FAILED,
 
 对外（`keel-ctl status`、`--check`、依赖者视角）**看到五个名字**；对内只有四个。这条要写死在实现里：`state` 字段的枚举**不含 `FAILED`**，`FAILED` 只出现在渲染层与判定函数里，任何 `state = FAILED` 的赋值都是编译不过的 bug。
 
+**派生模型要付的代价，必须一起写下来**（不写，实现里一定会走形）：
+
+1. **判定只许走一个谓词**：`is_failed(u) ≡ u.state == STOPPED && reason_is_failure(u.reason)`。禁止任何地方直接比较状态名，也不许把 `FAILURE_SET` 抄第二份——`--check` 的返回码 `3`、`on-failure:` 动作链、日志里的 "failed" 字样，全部调这一个函数。
+2. **视图只在 `state == STOPPED` 时可读**。`reason` 是历史字段，`STARTING` 阶段仍可能留着上一轮的 `EXIT_FAILURE`；"看到 reason 是失败就当它失败"会把正在重启的服务误判成 `FAILED`。`state != STOPPED` 时 `is_failed()` 恒为 `false`，不问 `reason`。
+3. **它省的是规则重复，不是测试量**。矩阵仍是 5 列、每格仍要测；省掉的是"两套终态规则各写一遍、改一处漏一处"。
+4. **dinit 付的也是这个代价**：它客户端从来是"状态 + `stop_reason`"一起显示（`stop_reason` 就在控制回复包里）。我们只是给这个组合起了个名字。
+
 任何"看起来像状态"的东西都必须落在下面几类之一，**不许扩主状态**：
 
 | 想表达的东西 | 落到哪里 |

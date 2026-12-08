@@ -1,8 +1,0 @@
-completed success arch / x86_64
-completed success chimera / x86_64
-completed success alpine / x86_64
-completed success ubuntu / x86_64
-completed success arch / aarch64
-completed success alpine / aarch64
-completed success chimera / aarch64
-completed success ubuntu / aarch64

@@ -1,3 +1,0 @@
-1 47993521602 a97e687 queued None
-2 47993521602 a97e687 in_progress None
-3 47993521602 a97e687 completed success

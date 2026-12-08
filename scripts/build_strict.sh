@@ -37,11 +37,11 @@ if [ "${STATIC:-0}" = "1" ]; then
     echo "static: ok"
 fi
 
-# 行为基线：与 tests/golden/lifecycle-19.trace 逐字节比对。
+# 行为基线：与 tests/golden/lifecycle-41.trace 逐字节比对（41 个场景）。
 # golden 是"行为变更记录"，不是"正确性证明"；有意改语义必须同提交更新它并写明原因。
 tr=$(mktemp)
 KEEL_TRACE="$tr" ./build/lifecycle_test > /dev/null || { rm -f "$tr"; exit 1; }
-if ! diff -u tests/golden/lifecycle-19.trace "$tr"; then
+if ! diff -u tests/golden/lifecycle-41.trace "$tr"; then
     echo "golden trace mismatch"
     rm -f "$tr"
     exit 1

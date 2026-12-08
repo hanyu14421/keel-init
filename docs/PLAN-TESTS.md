@@ -186,7 +186,7 @@ CI 增加一步：测试进程设 `KEEL_TRACE=<tmp>` 时导出 trace 并与 gold
 
 - 六个场景文件里 22 个 `keel_unit u; keel_unit_init(&u);` 全部改为 `keel_unit u = fresh();`（含 `a`/`b`/`v` 三个多单元场景），入口唯一化。
 - `fresh()` 初始化后立刻检查初始帧，违反即报「场景名 + step 0 + 编号」。
-- 执行顺序与 golden 格式未动：`fresh()` 不写 trace，接线前后 `tests/golden/lifecycle-19.trace` md5 不变（`5fd87efbaa51bcdf132035f3ef6f6bc2`）。
+- 执行顺序与 golden 格式未动：`fresh()` 不写 trace，接线前后 `tests/golden/lifecycle-19.trace` md5 不变（S3 起该文件改名 `lifecycle-41.trace`，见 §12）（`5fd87efbaa51bcdf132035f3ef6f6bc2`）。
 - **唯一无法走 `fresh()` 的地方**及其原因：`tests/lifecycle/test_invariants.c` 里的 `init_unit()`。它是检查器自测，要构造状态机永远走不到的非法帧，且该可执行不链接 `harness.c`（`fresh()` 依赖 harness 的全局场景名与失败计数）。它的初始帧单独检查：`t_legal_frames()` 第一项就是 `keel_check_invariants(&u) == 0`。
 
 ### 11.3 harness 接线
@@ -217,3 +217,38 @@ CI 增加一步：测试进程设 `KEEL_TRACE=<tmp>` 时导出 trace 并与 gold
 - 多条违反：两组，断言掩码精确等于预期几位之并。
 - 纯检查：`tool` 快照逐字段比较（26 个字段显式列出），**不用 `memcmp`**；非法帧与合法帧各测一次，检查前后逐字段一致。
 - 诊断接口：14 条名字都以 `I` 开头，`keel_inv_count() == 14`。
+
+## 12. S3 执行记录（矩阵扩格 + 台账）
+
+### 12.1 台账与门
+
+- 新增 `scripts/matrix_ledger.py`（196 行）：读 `STATE-MATRIX.md` §4 的表头与行名、扫 `tests/lifecycle/*.c` 里的 `/* covers: 状态+事件 */` 标注，生成 `docs/TEST-MATRIX.md`（一行一格，共 138 格）。
+- 三种结论加一种附注：`覆盖：<场景名>` / `未覆盖：待补` / `尚未覆盖：事件未实现` / `尚未覆盖：来源不可区分`（`START_REQ(timer)` 这一行代码里分不出来源）。
+- `--check` 让台账成为"矩阵 + 标注"的纯函数：磁盘文件与重新生成的结果不一致就 exit 1。CI 的 `strict` job 在 `check_lines.sh` 之后加了一步 `python3 scripts/matrix_ledger.py --check`，所以改了矩阵或加了场景却没更新台账，构建直接红。
+- `scripts/check_lines.sh` 覆盖范围加上 `scripts/*.py`。
+- 台账附两节"矩阵未登记、但代码里有 case 的事件"与"枚举存在、但没有任何 case 的事件"，用来把文档与代码的偏差摆在明面上，而不是塞进格子里装作覆盖。
+
+### 12.2 场景：19 → 41
+
+新增 22 个场景，全部按"矩阵空格"落点，并带 `covers` 标注。原 19 个场景同步补标注（纯注释，不改断言）。
+
+### 12.3 新场景暴露的真实缺陷（四处，均已修）
+
+1. `STOPPED + RESET` 被静默接受。矩阵这一格是 `R`，`do_stopped` 没有 `RESET` 分支，走了 `default`——既不拒绝也不审计。补 `reset_rejected`。
+2. `STARTING / RUNNING / STOPPING + RESET` 同样被静默接受。矩阵四格都是 `R`，代码只有 `FAILED` 会拒绝。三处补 `reset_rejected`。
+3. `STOPPING` 落 `STOPPED` 时不兑现 `pending_start`。排队请求已经入账（`refs`、`pending_start`），落点却不看它，于是造出"`STOPPED` 带着 `pending_start` 和 `refs`"的非法帧——不变量 I4 当场报出。修法：`landing_stopping()` 落 `STOPPED` 后立刻按排队请求开新一轮（`attempt_gen++`、`phase=WAIT_DEPS`、`start_now`），引用不重复增加。
+4. 依赖失效不结引用。`STARTING` / `RUNNING` 收到 `DEPS_FAILED` 只写 `cause` 与状态，不撤销依赖来源自己那份引用，于是取消启动或用 `clear_result=OK` 落 `STOPPED` 时会带 `refs>0`——又是 I4 报出来的。修法：两处都按"失效的是依赖这一来源"撤销一份引用。
+
+同时补一处语义不一致：`STOPPED + START_REQ` 开新一轮时没有置 `start_now`，与另外三条开轮路径（`F(settled)` 开门、`settle_and_decide()` 兑现排队、`landing_stopping()` 兑现排队）不一致，已补。
+
+### 12.4 台账现状
+
+138 格：覆盖 60、待补 0、事件未实现 72、来源不可区分 6。
+
+- 72 格"事件未实现"= 12 个矩阵行 × 6 状态：`PART_OF_STOP`、`INTERNAL_RELEASE`、`UNPIN`、`DEPS_READY`、`EXEC_STARTED`、`RESTART_DELAY_ELAPSED`、`CONFIG_RELOAD`、`CLOSING`、`DEVICE_UP`、`DEVICE_DOWN`，加上 `MANAGER_SHUTDOWN`（枚举存在、无 case）与 `STOP_TIMEOUT`（代码里对应的是 `CLEANUP_TIMEOUT`，事件名不一致，需裁定后再转覆盖）。
+- 6 格"来源不可区分"= `START_REQ(timer)` × 6：`keel_event` 不带来源字段，`FAILED` 期 timer 应默认 `R`（注 D）这条规则在 M1 无法表达。
+
+### 12.5 与矩阵的已知偏差（不改代码，登记在案）
+
+- `PROC_CREATED`、`PROC_EXIT_SIG`、`SCAN`、`CLEANUP_TIMEOUT`、`CLEANUP_FAILED` 在 `src/` 里有分支，但 `STATE-MATRIX.md` §4 没有对应行。其中 `PROC_CREATED` / `EXEC_STARTED` 的合并口径已被裁定为**不合并**，`PROC_EXIT_SIG` 应视作 `PROC_EXIT_FAIL` 的同类但 `cause=SIGNAL`；三者都需要补矩阵行才能进台账格子。
+- `MANAGER_SHUTDOWN` 在矩阵五列都有明确转换，代码里 `KEEL_EV_SHUTDOWN` 枚举存在但没有任何 `case`——关机语义整体尚未实现（对应 `STATE.md` 4.7 的部分也还没有代码落点）。

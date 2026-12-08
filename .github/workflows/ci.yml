@@ -42,6 +42,8 @@ jobs:
           ninja --version
       - name: Source line limit
         run: sh scripts/check_lines.sh
+      - name: Test coverage ledger in sync
+        run: python3 scripts/matrix_ledger.py --check
       - name: Zero-warning build and complete test suite
         env:
           CC: ${{ matrix.compiler }}

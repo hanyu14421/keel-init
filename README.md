@@ -6,7 +6,9 @@
 
 - **设计冻结**：`docs/` 五份文档（`STATE.md` / `FAILED.md` / `STATE-MATRIX.md` / `LANDING.md` / `PRINCIPLES.md`），冻结清单见 `docs/FREEZE.md`。
 - **M1 五态核心**：`src/keel_lifecycle.c` + `src/keel_lifecycle.h`。纯状态机：给一个单元和一个事件，算出新状态与副作用标记。**不 fork、不 kill、不碰文件描述符、不接 PID 1**。
-- **测试**：`tests/lifecycle_test.c`，19 个确定性场景，事件由测试脚本喂进去，不 sleep、不看时序。
+- **测试**：`tests/lifecycle/`，41 个确定性场景（事件由测试喂进去，不 sleep、不看时序），行为基线 `tests/golden/lifecycle-41.trace` 逐字节比对。
+- **不变量检查器**：`src/keel_invariants.c`，14 条生命周期约束，接在 `fresh()` 与每一次 `step()` 上；自测独立可执行 `invariants_test`。
+- **覆盖台账**：`docs/TEST-MATRIX.md`（138 格，一行一格），由 `scripts/matrix_ledger.py` 从矩阵与场景标注生成，CI 校验是否同步。
 - **人工接管**：只有约束、没有实现，见 `docs/TAKEOVER.md`。
 
 **还没做的**：真实进程与进程组管理、信号与收尸、cgroup 排空、socket / timer 激活、依赖图传播、`keel-ctl` CLI、以及作为 PID 1 的关机流程。
@@ -16,6 +18,7 @@
 ```sh
 sh scripts/build_strict.sh     # 零警告门槛：干净重建 + 告警数必须为 0 + 全部测试
 sh scripts/check_lines.sh      # 任何源文件 ≤ 700 行
+python3 scripts/matrix_ledger.py --check   # 覆盖台账与矩阵/标注是否同步
 ```
 
 构建只有一条路径：**meson + 单标准 C23**（编译器只认旧名 `c2x` 时退用它，兼容宏在 `include/keel/c_compat.h`），静态优先：`STATIC=1 sh scripts/build_strict.sh`。换 libc 就换 `CC`（gcc / musl-gcc / alpine 的 cc），构建定义不改。

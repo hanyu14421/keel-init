@@ -34,10 +34,10 @@ static void t_starting_stop_declined_then_exec_fail(void)
     keel_unit u; keel_unit_init(&u);
     keel_outcome o;
 
-    o = keel_dispatch(&u, ev(KEEL_EV_START_REQ)); /* refs 0 -> 1 */
+    (void)keel_dispatch(&u, ev(KEEL_EV_START_REQ)); /* refs 0 -> 1：这里不关心返回值 */
     CHECK(u.st == KEEL_STARTING);
     CHECK(u.attempt_gen == 1);
-    o = keel_dispatch(&u, ev(KEEL_EV_START_REQ)); /* refs -> 2，别的引用还在 */
+    (void)keel_dispatch(&u, ev(KEEL_EV_START_REQ)); /* refs -> 2，别的引用还在 */
     CHECK(u.refs == 2);
 
     o = keel_dispatch(&u, ev(KEEL_EV_STOP_REQ));
@@ -103,7 +103,7 @@ static void t_normal_stop(void)
 
     keel_dispatch(&u, ev(KEEL_EV_START_REQ));
     keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
-    o = keel_dispatch(&u, ev(KEEL_EV_READY));
+    (void)keel_dispatch(&u, ev(KEEL_EV_READY));
     CHECK(u.st == KEEL_RUNNING);
     CHECK(u.satisfied);
     CHECK(keel_check_code(&u) == 0);
@@ -164,7 +164,7 @@ static void t_dependency_lost_timeout(void)
     CHECK(u.cause == KEEL_CAUSE_DEPENDENCY_LOST);
     CHECK(o.notify == KEEL_NOTIFY_DEPENDENCY_LOST);
 
-    o = keel_dispatch(&u, ev(KEEL_EV_CLEANUP_TIMEOUT)); /* 只记事实 */
+    (void)keel_dispatch(&u, ev(KEEL_EV_CLEANUP_TIMEOUT)); /* 只记事实，返回值无意义 */
     CHECK(u.stop_timed_out);
     CHECK(u.st == KEEL_STOPPING);
 
@@ -206,7 +206,7 @@ static void t_stop_failed(void)
     keel_dispatch(&u, ev(KEEL_EV_START_REQ));
     keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
     keel_dispatch(&u, ev(KEEL_EV_READY));
-    o = keel_dispatch(&u, ev(KEEL_EV_STOP_REQ));
+    (void)keel_dispatch(&u, ev(KEEL_EV_STOP_REQ));
 
     o = keel_dispatch(&u, ev(KEEL_EV_CLEANUP_FAILED));
     CHECK(u.st == KEEL_FAILED);

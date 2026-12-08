@@ -201,7 +201,7 @@ jobs:
       - name: Clang Static Analyzer
         env:
           CC: clang-18
-        run: scan-build-18 --status-bugs --output=scan-build-report sh scripts/build_strict.sh || { cat build/strict.log; exit 1; }
+        run: scan-build-18 --status-bugs -o scan-build-report sh scripts/build_strict.sh || { cat build/strict.log; exit 1; }
       - name: clang-tidy
         if: always()
         run: |

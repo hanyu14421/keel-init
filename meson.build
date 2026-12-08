@@ -5,6 +5,8 @@ project('keel-init', 'c',
 
 message('C standard: ' + get_option('c_std'))
 
+cc = meson.get_compiler('c')
+
 # 零警告门槛：这套旗标里任何一条告警，配合 werror 直接编译失败。
 add_project_arguments(
   '-D_GNU_SOURCE',
@@ -22,6 +24,14 @@ add_project_arguments(
   '-Wconversion',
   '-Wsign-conversion',
   language : 'c')
+
+# LTO 归档坑：binutils 的 ar 没有 lto 插件时报
+# "plugin needed to handle lto object"，静态库会静默变成空壳，
+# 之后链接报一堆 undefined reference。用 gcc 时改产"胖 LTO 目标"
+# （同时含普通机器码与 LTO 段），ar 不认 LTO 也能归档。clang 不支持该开关。
+if get_option('b_lto') and cc.get_id() == 'gcc'
+  add_project_arguments('-ffat-lto-objects', language: 'c')
+endif
 
 if get_option('static_link')
   add_project_link_arguments('-static', language : 'c')

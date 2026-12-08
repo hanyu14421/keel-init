@@ -15,9 +15,18 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 
 **这条必须写在前言里**，否则矩阵会和引用计数模型互相矛盾：矩阵里的"接受/拒绝"指的是**状态转换**是否发生，不是引用是否变化。
 
+再往下一层，"请求是否受理"与"是否发生状态转换"也是两件事：
+
+- **受理但没有转换**（幂等）：引用照 §1 增减，只写审计，状态不动；
+- **不受理（拒绝，矩阵记 `R`）**：引用也**不入账**，状态/相位/原因/时间戳/退出证据全不动，只写拒绝审计。
+
+所以矩阵里凡是写 `R` 的格子，都不许顺手改引用；凡是"引用照减"的格子，都不算 `R`。
+
 ## 2. 事件清单
 
-`START_REQ`（来源 manual / dependency / socket / timer / internal）、`STOP_REQ`（manual / internal / part-of / dependency-lost / closing）、`DEPS_READY`、`DEPS_FAILED`、`EXEC_STARTED`、`EXEC_FAILED`、`READY`、`PROC_EXIT_OK`、`PROC_EXIT_FAIL`、`START_TIMEOUT`、`RESTART_DELAY_ELAPSED`、`PROCS_GONE`、`STOP_TIMEOUT`、`RESET`、`CONFIG_RELOAD`、`CLOSING`、`DEVICE_UP`、`DEVICE_DOWN`。
+`START_REQ`（来源 manual / dependency / socket / timer / internal）、`STOP_REQ`（manual）、`PART_OF_STOP`、`INTERNAL_RELEASE`、`MANAGER_SHUTDOWN`、`DEPS_READY`、`DEPS_FAILED`、`EXEC_STARTED`、`EXEC_FAILED`、`READY`、`PROC_EXIT_OK`、`PROC_EXIT_FAIL`、`START_TIMEOUT`、`RESTART_DELAY_ELAPSED`、`PROCS_GONE`、`STOP_TIMEOUT`、`RESET`、`CONFIG_RELOAD`、`CLOSING`、`DEVICE_UP`、`DEVICE_DOWN`。
+
+**停止不再是一个笼统的 `STOP_REQ`**：`stop` 只是用户手动那一种；依赖失效走 `DEPS_FAILED`、父级停止走 `PART_OF_STOP`、引用归零走 `INTERNAL_RELEASE`、关机走 `MANAGER_SHUTDOWN`。四条路径不许互相顶替，矩阵里也不许出现"`STOP_REQ` 带一个 source 就顺手复用 manual 规则"的写法。
 
 **`PROCS_GONE` 的两个产生者（重要）**：这个事件不是"cgroup 空了"，而是"**该单元名下已无任何存活进程**"。它由两条路径产生——
 
@@ -28,14 +37,17 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 
 所以 `PROCS_GONE` 是**语义事件**，cgroup 只是它的一种实现来源。没有 cgroup 的环境（容器内、精简系统）照样能落终态，绝不允许出现"没 cgroup 就永远停不下来"。
 
-`R` = 拒绝状态转换，**不得产生状态、引用、生命周期或退出证据副作用**（不改 state / reason / 时间 / 退出证据）；只记一条拒绝审计（含来源、`attempt_gen`、拒绝原因）。
+`R` = **请求不受理**：不入账引用，不改 `state`/`phase`/`reason`/时间戳/退出证据，只记一条拒绝审计（含来源、`attempt_gen`、拒绝原因）。"引用照减"的格子**不是** `R`——那是受理了请求、只是没发生状态转换。
 
 ## 3. 矩阵
 
 | 事件 | STOPPED | STARTING | RUNNING | STOPPING | FAILED |
 |---|---|---|---|---|---|
 | `START_REQ` | →`STARTING(WAIT_DEPS)`，`attempt_gen++` | 无转换（幂等，审计） | 无转换（幂等） | 记 `pending_start`，停干净再起 | →`STARTING`，`attempt_gen++`（timer 来源见注 D） |
-| `STOP_REQ` | R（引用照减，`sum>0` 时审计 "still referenced"） | 见注 H | 见注 H | 无转换（幂等） | R（引用照减） |
+| `STOP_REQ`（manual） | 无转换（引用照减；`ACTIVATION` 与 `MANUAL` 按 10.6 撤销，置 `stop_override`，审计） | 见注 H | 见注 H | 无转换（幂等） | 无转换（引用照减，审计） |
+| `PART_OF_STOP` | 无转换（已不在运行，仅记审计） | `exec` 未成功→`STOPPED(PART_OF_STOP)`；已有进程→`STOPPING`；均置 `stop_pin` | →`STOPPING(PART_OF_STOP)`，置 `stop_pin` | 无转换（幂等，`stop_pin` 已在位） | R（已终态，仅记审计） |
+| `INTERNAL_RELEASE` | 无转换（引用照减，重算） | 引用照减后按 §1 重算：可能取消启动落 `STOPPED`，否则无转换 | 引用照减后按 §1 重算：`sum→0` 时 →`STOPPING` | 无转换 | 无转换 |
+| `MANAGER_SHUTDOWN` | 无转换 | 无进程→`STOPPED(MANAGER_SHUTDOWN)`；有进程→`STOPPING(MANAGER_SHUTDOWN)` | →`STOPPING(MANAGER_SHUTDOWN)` | 无转换 | 无转换（如实保留失败态） |
 | `DEPS_READY` | R | 无主状态变化，`phase→EXEC`/`WAIT_CONSOLE` | R | R | R |
 | `DEPS_FAILED` | R | 无进程→`STOPPED(DEPENDENCY_LOST)`；有进程→`STOPPING(DEPENDENCY_LOST)` | →`STOPPING(DEPENDENCY_LOST)` | 无转换 | R |
 | `EXEC_STARTED` | R | `phase→WAIT_READY`（非就绪型直接 `RUNNING`） | R | R | R |
@@ -49,7 +61,7 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 | `STOP_TIMEOUT` | R | R | R | **不落终态**：记 `stop_timed_out=true`；进程仍在→置 `quarantined`；进程已空→等 `PROCS_GONE` | R |
 | `RESET` | R | R | R | 注 F | →`STOPPED(CLEARED)` |
 | `CONFIG_RELOAD` | 无状态变化，`config_gen++`、`milestone=0` | 无状态变化（重载只更新配置） | 置 `reload_pending` | 无状态变化 | 无状态变化 |
-| `CLOSING` | 无状态变化 | 无进程→`STOPPED(MANAGER_SHUTDOWN)`；有进程→`STOPPING` | →`STOPPING(MANAGER_SHUTDOWN)` | 无转换 | 无转换（如实保留失败态） |
+| `CLOSING` | 无状态变化 | 见注 I（`MANAGER_SHUTDOWN`） | 见注 I | 无转换 | 无转换（如实保留失败态） |
 | `DEVICE_UP` | 设备单元→`RUNNING`，`milestone=true`；其它 R | 重新评估依赖 | R | R | R |
 | `DEVICE_DOWN` | 设备单元→`STOPPED`；其它 R | 按 `DEPS_FAILED` 处理 | →`STOPPING(DEPENDENCY_LOST)` | R | R |
 
@@ -65,7 +77,11 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 
 **注 E：`PROCS_GONE` 是 `STOPPING` 的唯一出口，且优先级必须定死**。`pending_start` 是 STOPPING 期间收到的新启动意图记录，不是额外引用；对应来源的引用已在 `START_REQ` 接收时按第 1 节入账。四件事按顺序判，前一件成立就**不再看后一件**：
 
-1. **`stop_timed_out == true`** → `FAILED(STOP_TIMEOUT)`，清除 `quarantined`；并且**`pending_start` 当场作废**——把它连同来源、时间写进 `pending_start_dropped` 并记一条审计，`keel-ctl` 明确提示"启动请求因停止超时被丢弃，如需运行请重新发起"。**超时优先于一切**：旧实例连清理都失败了，绝不允许在它还没消失时起新实例；但请求也**不许无声消失**，必须留下痕迹。
+1. **`stop_timed_out == true`** → 先落 `FAILED(STOP_TIMEOUT)`、清除 `quarantined`（这一步只记录事实，不做重启决策）；随后按 `desired_state` 重算：
+   - `refs == 0` → 停在 `FAILED(STOP_TIMEOUT)`；
+   - `refs > 0`（含停止期间受理的启动意图）→ 在**同一条 `PROCS_GONE` 处理的尾部**立即转 `STARTING(WAIT_DEPS)`（`attempt_gen++`，`reason` 保留 `STOP_TIMEOUT` 作为本轮历史成因）。
+
+   **`pending_start` 不作废**：停止超时不是"把你的请求扔掉"，是"延后受理"。隔离期间（`quarantined`）启动请求一律拒收（`STATE.md` 4.4），所以能被保留的意图只产生于隔离之前；兑现时刻严格晚于 `PROCS_GONE`。"旧实例没消失就不许起第二份"与"请求不许无声消失"因此同时成立，两件事分别由"拒收隔离期请求"和"保留已受理引用"保证。**禁止**为了"看起来干净"在这里把引用一并作废——那会让一次被延后的用户启动变成无声丢失。
 2. **`pending_start` 存在** → `STARTING`（进入新的 `WAIT_DEPS` 启动尝试，`attempt_gen++`，`reason` 保留本次停止成因，因为它是历史）。对应引用已经在请求到达时入账，处理 `pending_start` 时不得重复增加。外部启动意图优先于自动重启策略。
 3. **无 `pending_start`，但重启策略判定要重启** → `STARTING(WAIT_RESTART)`（进入退避等待，并在该转换中递增 `attempt_gen`，立即使旧尝试的迟到事件失效；延时结束不再递增）。
 4. **都不成立** → 按本次停止成因落 `STOPPED` 或 `FAILED`。
@@ -87,6 +103,12 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 
 **注 G：`STARTING` 收到 `STOP_REQ` 且 `desired_state` 确实转为 `STOPPED`**。此时才看有没有进程：`exec` 未成功 → 取消启动，落 `STOPPED(USER_STOP)`，不发任何信号；`exec` 已成功 → 走 `STOPPING`。**反过来，若 `desired_state` 仍为 `STARTED`（还有依赖者或别的引用），一律拒绝转换——启动必须继续。** 这条是上一版漏掉的错：只减 `MANUAL` 引用不管剩余引用，会让"被别的服务依赖、正在启动的服务"因为用户按了一下 stop 就被掐死。
 
+**注 I：`MANAGER_SHUTDOWN` 与 `CLOSING` 是两件事，别合并**。`CLOSING` 是**全局约束置位**（`desired_state` 被压成 `STOPPED`，此后一切激活全拒）；`MANAGER_SHUTDOWN` 是**逐单元发出的停止请求**，由关闭序列按依赖后序下发给每一个还没停的单元。所以：`CLOSING` 到达某单元时它可能什么都不用做（还没轮到它），而 `MANAGER_SHUTDOWN` 到达时必须走停止流程。三条硬约束：**不置 `stop_override`**（那是用户意志的载体）、**一份引用也不动**（由关闭序列自己按序释放）、**不被 `DEPENDENCY` / `INTERNAL` / `refuse-manual-stop` 挡住**。
+
+**注 J：`PART_OF_STOP` 是独立停止来源，用 `stop_pin` 实现抑制，不做优先级排序**。置位时 `stop_pin = PART_OF_STOP`、`pin_seq = demand_seq`；不设 `stop_override`、不增不减引用。它必须能压过账上**旧**的 `MANUAL` / `ACTIVATION` / `DEPENDENCY`，否则就是"爹停了、儿子刚停又自己爬起来"的死循环。解除只有一个入口：`demand_seq > pin_seq` 的**新**外部需求（新的 `START_REQ`、新连接、timer 到期、新的依赖需求），命中即清 `stop_pin` 并按求和重算。**旧引用永远解不开它**——否则那个循环原样复现。传播完成本身也不解除：传播完成后旧账还在，一解除就立刻重启，前面的停止全白做。
+
+**注 K：`INTERNAL_RELEASE` 只由持有者发出，是账务不是授权**。它减一后按 §1 重算，唯一可能引发的状态转换是 `sum→0` 导致的 `STOPPING`（以及在 `STARTING` 阶段取消启动落 `STOPPED`）。它不能清别的来源、不能置 `stop_override`、不能把计数减成负数；重复释放幂等并记审计。`stop --force` **不许**代替它（`STATE.md` 10.4）。
+
 ## 5. 竞争场景的定论
 
 | 场景 | 定论 |
@@ -100,6 +122,12 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 | 用户 `stop` 之后又来新连接 | `stop_override` 清除，引用重新计入，服务被重新拉起——"停得掉"与"叫得醒"必须同时成立 |
 | 被依赖者仍需要的服务，用户 `stop` | **拒绝**；`--force` 先传播 `DEPENDENCY_LOST`，等待依赖者释放各自引用，不得直接清零 `required_by` |
 | 依赖失效与进程正常退出几乎同时到达 | **退出事件优先**（它是硬事实），由它决定本轮 reason 与重启决策；依赖失效随后**抑制重启**（"不重启"覆盖"重启"），终态只落一次 |
+| `part-of` 父级停止，子单元账上仍有 `MANUAL` / `ACTIVATION` | **子必须真停**：`stop_pin` 压住旧引用，只被"置位之后"的新需求解除（注 J）；不许出现"停了又自己爬起来" |
+| `part-of` 传播完成后再发一次 `start` | `demand_seq > pin_seq` → `stop_pin` 清除、服务重新启动；`part-of` 不是永久禁令 |
+| `INTERNAL` 持有者释放后 `sum→0` | 经 `INTERNAL_RELEASE` 转 `STOPPING`；在 `STARTING` 阶段则取消启动落 `STOPPED` |
+| 关机时某单元仍被依赖，或它配了 `refuse-manual-stop` | `MANAGER_SHUTDOWN` 照常停止、不被挡，审计写明"关机无视为其所需的引用" |
+| 停止超时且 `pending_start` 存在 | 先落 `FAILED(STOP_TIMEOUT)`，**同一条 `PROCS_GONE` 尾部**转 `STARTING(WAIT_DEPS)`；引用不作废、请求不丢失、旧实例已消失之后才启动 |
+| 隔离期间用户 `start` | 拒收（`R`）：不入账引用、不写 `pending_start`，只记拒绝审计；隔离消除后必须重新发起 |
 
 ## 6. 由本矩阵直接导出的强制测试项
 
@@ -114,7 +142,11 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 | timer 触发后服务到达 `RUNNING` | **不许**出现"启动完成即被停"的抖动（10.3 的核心断言） |
 | socket 激活的常驻服务 `RUNNING` 时 `stop` | 必须真的停下（10.6），不许因 `socket_refs` 非空而拒绝 |
 | 上述服务停下后再来一次连接 | 重新拉起，且 `stop_override` 已清除 |
-| 停止超时且 `pending_start` 存在 | 落 `FAILED(STOP_TIMEOUT)`，`pending_start_dropped` 有记录、审计可见；对应引用按请求所有权规则保留或由请求来源明确撤销，不得无声丢弃或重复入账 |
+| 停止超时且 `pending_start` 存在 | 先落 `FAILED(STOP_TIMEOUT)`，同一条 `PROCS_GONE` 尾部转 `STARTING(WAIT_DEPS)`；`pending_start` **不作废**、引用不丢失、且新实例的创建晚于旧进程集合归空 |
+| `part-of` 父级停止，子单元仍有 `MANUAL` / `ACTIVATION` | 子真停且**不自己爬起来**；旧引用解不开 `stop_pin` |
+| `part-of` 之后用户重新 `start` | `demand_seq > pin_seq`，`stop_pin` 清除，服务重新启动 |
+| `INTERNAL_RELEASE` 后 `sum→0` | 转 `STOPPING`；`STARTING` 阶段则取消启动落 `STOPPED`；重复释放不把计数减成负数 |
+| 关机时有单元仍被依赖 / 配了 `refuse-manual-stop` | `MANAGER_SHUTDOWN` 不被挡，且 `stop_override` **未**被置位（它只属于用户意志） |
 | `STARTING` + 别的服务依赖它 + 用户 `stop` | 状态不转换，启动继续走完（注 G 的反向分支） |
 | 自动重启进入 `WAIT_RESTART` 后收到旧尝试的迟到 `START_TIMEOUT` / `READY` / `PROC_EXIT` | 旧事件因 `attempt_gen` 不匹配而被丢弃，不得终止或推进新一轮尝试 |
 | `STOPPING` 中收到 `START` | `pending_start` 置位，落 `PROCS_GONE` 后自动进 `STARTING`，中间不出现两个实例；处理请求时不重复增加引用 |

@@ -1,4 +1,8 @@
 /* harness.c — harness.h 的实现。 */
+/* NOLINTBEGIN(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling)
+ * 原因：trace 只是把固定格式的整数写进我们自己打开的文件，不存在"缓冲区未界定"的
+ * 风险；该检查建议的 fprintf_s 属于 C11 Annex K，Linux/musl 的 libc 都不提供。
+ * 用 NOLINT 局部豁免，而不是在 CI 里关掉整条检查。 */
 #include "harness.h"
 
 #include <stdlib.h>
@@ -77,3 +81,4 @@ void harness_close_trace(void)
         trace = NULL;
     }
 }
+/* NOLINTEND(clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling) */

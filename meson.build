@@ -65,6 +65,13 @@ invariants_test = executable('invariants_test',
   link_with : core,
   include_directories : [inc, test_inc])
 
+# 属性测试：随机事件序列，独立可执行，种子由命令行给（CI 固定三颗种子）。
+prop_test = executable('prop_test',
+  'tests/prop/prop_test.c',
+  'tests/lifecycle/harness.c',
+  include_directories : test_inc,
+  link_with : core)
+
 compat_test = executable('compat_test',
   'tests/compat_test.c',
   include_directories : inc)
@@ -72,3 +79,4 @@ compat_test = executable('compat_test',
 test('lifecycle', lifecycle_test)
 test('invariants', invariants_test)
 test('compat', compat_test)
+test('prop', prop_test)

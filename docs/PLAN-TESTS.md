@@ -1,6 +1,6 @@
 # 测试拆分与矩阵扩充方案
 
-状态：**S1 / S2 / S3 已执行**，S4 未开始（逐阶段等批准）。执行记录在 §11（S2）、§12（S3）。
+状态：**S1 / S2 / S3 / S4 已执行**（逐阶段等批准）。执行记录在 §11（S2）、§12（S3）、§13（S4）。
 
 S1 执行结果与方案的两处偏差，已按实际情况落定：
 
@@ -264,3 +264,53 @@ CI 增加一步：测试进程设 `KEEL_TRACE=<tmp>` 时导出 trace 并与 gold
 3. **`refs == 0` 时收到 `DEPS_FAILED` 如何审计？** 当前 `if (refs > 0)` 保证不减成负数，但 M1 没有审计设施，既不记事件也不报错。这是缺口，登记在此，实现审计后补。
 
 **台账的能力边界（别把它当行为证明）**。`matrix_ledger.py` 读的是 `covers` 注释，它能保证"矩阵行与台账同步、场景标注与台账同步、有标注才记账、CI 挡住脱节"，但**不能独立证明场景真的进入了那个状态再发那个事件**——它不执行测试，也不是分支覆盖率。台账里的"覆盖 60 格"准确说法是"60 格有场景声明覆盖，且该场景在现有测试里被执行"。
+
+## 13. S4 执行记录
+
+### 13.1 覆盖率（`scripts/coverage.sh`）
+
+独立构建目录 `build-cov`，`-Dc_args=--coverage -Dc_link_args=--coverage`，跑
+`lifecycle_test` + `invariants_test` + `prop_test` 三个可执行，再用 `gcov -b -c` 读汇总。
+**只记录实际结果，不设阈值**。本地一台机器（gcc 11.4.0 / gcov 11.4.0）的实际输出：
+
+- `src/keel_lifecycle.c`：`Lines executed:86.21% of 428`、`Branches executed:79.46% of 185`、
+  `Taken at least once:66.49% of 185`、`Calls executed:95.56% of 45`
+- `src/keel_invariants.c`：`Lines executed:98.65% of 74`、`Branches executed:100.00% of 123`、
+  `Taken at least once:91.06% of 123`、`Calls executed:100.00% of 2`
+
+这些数字只说明"现有 43 个场景 + 随机流走到过哪些行/分支"，不构成行为证明；
+没走到的分支清单没有单独导出，属于未覆盖部分。
+
+### 13.2 属性测试（`tests/prop/prop_test.c`）
+
+独立可执行，三颗固定种子 `0x5EED / 0xC0FFEE / 0xDEADBEEF`，每颗 200 步。每步：
+随机投递一个已实现事件（13 个，`SHUTDOWN` 零分支不参与）、每 7 步插一次旧代际投递、
+每步跑 I1–I14（走 `harness` 的 `step()`），并检查五条跨帧性质 + 逐事件幂等性。
+失败输出种子、步号与**从第 1 步开始的完整事件序列**（可照抄重放），不只留种子号。
+
+随机流的三条约束（都是"把已知边界与真 Bug 分开记账"，不是掩盖）：
+
+1. `refs >= 1` 时不再投 `START_REQ`——`refs > 1` 属已登记未决（§12.6），随机测试不碰。
+2. 信号事件 payload 限定 1..64——越界值由 `I10` 负责抓，属输入合法性而非状态机职责。
+3. `START_REQ` 不做重复投递——重复请求合法增加引用，它的规则由确定性场景固定。
+
+### 13.3 执行中发现的三处"测试自身"问题（已修，非状态机缺陷）
+
+- 起初对 `START_REQ` 也做重复投递，把 `refs` 升到 2，随即由 `DEPS_FAILED` 造出
+  `STOPPED` 带 `refs=1` 的非法帧——正是 §12.6 登记的未决，不是新 Bug。改为随机流不碰。
+- 信号 payload 用 0..255，`& 0x7f` 后出现 119 这类不可能的信号号，被 `I10` 抓住。
+  改为 1..64。
+- 跨帧性质 P3 起初写成"`notified_gen` 绝不回退"，与 `open_round()`(:144) 开轮清零冲突。
+  收窄为"同一 `attempt_gen` 内不回退"，开轮清零允许。
+
+### 13.4 幂等性逐事件定义（`docs/IDEMPOTENCE.md`）
+
+按评审要求把"重复投递 ≤ 一次有效"拆开写：唯一允许重复改引用的是 `START_REQ`；
+其余 11 个已实现事件在同态重复必须逐字段不动，并逐个给了 `src/keel_lifecycle.c` 的落点行号；
+`SHUTDOWN` 单独标注"无分支 ≠ 幂等"。
+
+### 13.5 CI 挂接
+
+`strict` 矩阵每个 job 都跑 `build_strict.sh`（其中 `meson test` 已含 `prop` 用例）；
+覆盖率只在 `gcc-13 / x86_64` 一个 job 上跑（`gcov` 只随 gcc），步骤名
+`Coverage report (gcc only, gcov)`。

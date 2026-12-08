@@ -48,6 +48,11 @@ jobs:
         env:
           CC: ${{ matrix.compiler }}
         run: sh scripts/build_strict.sh
+      - name: Coverage report (gcc only, gcov)
+        if: matrix.compiler == 'gcc-13' && matrix.arch == 'x86_64'
+        env:
+          CC: gcc-13
+        run: sh scripts/coverage.sh
       - name: Upload build evidence
         if: always()
         uses: actions/upload-artifact@v7

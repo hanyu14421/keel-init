@@ -154,6 +154,7 @@ jobs:
 
                 echo "--- Debug: strict zero-warning gate ($standard) ---"
                 sh scripts/build_strict.sh
+                cp build/strict.log "evidence/$DISTRO-$EXPECTED_ARCH-$compiler-debug.log"
 
                 echo "--- Release: -O2 + LTO ---"
                 rm -rf build-release
@@ -167,6 +168,7 @@ jobs:
                   cat build-release/strict.log
                   exit 1
                 fi
+                cp build-release/strict.log "evidence/$DISTRO-$EXPECTED_ARCH-$compiler-release.log"
                 warnings=$(grep -c "warning:" build-release/strict.log || true)
                 echo "release warnings: $warnings"
                 test "$warnings" -eq 0

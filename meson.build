@@ -5,6 +5,7 @@ project('keel-init', 'c',
 # 零警告是一条门槛，不是态度：下面这套旗标里任何一条给出告警，
 # 配合 werror 就直接编译失败。
 c_strict = [
+  '-D_GNU_SOURCE',   # signalfd/timerfd/pidfd/prctl 等 Linux 接口在 musl 下也要这个宏
   '-Wpedantic',
   '-Wshadow',
   '-Wstrict-prototypes',

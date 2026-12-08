@@ -1,0 +1,30 @@
+# 可移植性：musl 与 glibc
+
+目标：**同一个源码在 musl 与 glibc 下都编得过、跑得过，优先静态链接**（容器里的 PID 1 不该依赖宿主 libc 版本）。
+
+## 已经在做的验证
+
+- `scripts/build_musl.sh`：`-std=c18` 与 `-std=c2x` 各做一个 `-static` 可执行并运行全部 15 个场景，另编 `compat_test` 验证兼容层；`file` 输出必须是 `statically linked`。
+- CI 里的 `musl` job：在 `alpine:3.20` 容器（真 musl）里跑上面这个脚本。glibc 侧是 `strict` job。
+- 两个 libc 都比较过的结论才算数；只在一个 libc 上绿不算可移植。
+
+## 编码约束（写代码时就守住，不靠事后补丁）
+
+1. **只用 C 标准头 + POSIX/Linux 头**，不引 glibc 私有头（`<error.h>`、`<execinfo.h>`、`<malloc.h>`、`<sys/syscall.h>` 之外的裁剪头）。
+2. **不写 `#ifdef __GLIBC__` 分支**。要区分 libc，用能力探测，不用宏身份。真的做不到就说清代价，再决定。
+3. **`-D_GNU_SOURCE` 由构建统一给**（`signalfd` / `timerfd` / `pidfd` / `prctl` 在 musl 下也要这个宏才可见）。
+4. **不用 glibc 扩展**：`%m`、`strverscmp`、`canonicalize_file_name`、`error()`、`backtrace()`、`program_invocation_short_name`。
+5. **不用宽字符与 locale**：服务名、日志一律按 UTF-8 原样字节处理，`wcwidth` 这类排版能力不引入。
+
+## musl 上真会咬人的几处（写实现前先记住）
+
+- **线程栈默认 128KB 且没有 guard page**。glibc 是 8MB。定时器/socket 激活线程必须显式 `pthread_attr_setstacksize`（≥256KB），否则栈溢出表现为静默踩内存，不是段错误。
+- **静态链接下 `dlopen`/NSS 不可用**（musl 明确不支持）。我们不用 NSS、不用 dlopen，但**别在日志或配置里留"以后支持插件"的口子**。
+- **`gettid` 在 musl 1.2.3 才有**。统一走 `syscall(SYS_gettid)`，不赌版本。
+- **`/proc/<pid>/stat` 是内核格式，与 libc 无关**；但 `FILE*` 的锁语义不同，多线程读 `/proc` 必须用我们自己的锁，不靠 stdio 的线程安全。
+- **`printf` 家族**：musl 1.2+ 浮点格式完整，但日志里不用浮点，避免无意义的差异面。
+- **信号语义一致**（`sigaction`/`SA_RESTART`/`signalfd` 都按内核走），这里不需要为 musl 写特例。
+
+## 与设计的关系
+
+这不是新的设计层：状态机、`is_settled()`、通知码、落点规则与 libc 无关。可移植性只约束**实现层的用词**：能用标准接口就用标准接口，用不了就写清代价。

@@ -47,7 +47,7 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 |---|---|---|---|---|---|
 | `START_REQ` | →`STARTING(WAIT_DEPS)`，`attempt_gen++`；`pin_stop` 为真时 R（`PINNEDSTOPPED`），除非带 `--unpin` | 无转换（幂等，审计） | 无转换（幂等） | 记 `pending_start`，停干净再起；`pin_stop` 为真时 R | →`STARTING`，`attempt_gen++`（timer 来源见注 D） |
 | `STOP_REQ`（manual） | 无转换（引用照减；`ACTIVATION` 与 `MANUAL` 按 10.6 撤销，置 `stop_override`，审计） | 见注 H | 见注 H | 无转换（幂等） | 无转换（引用照减，审计） |
-| `PART_OF_STOP` | 无转换（已不在运行，仅记审计） | `exec` 未成功→`STOPPED(PART_OF_STOP)`；已有进程→`STOPPING`；均置 `pin_stop`（`pin_src = PART_OF`） | →`STOPPING(PART_OF_STOP)`，置 `pin_stop` | 无转换（幂等，`pin_stop` 已在位）；若 `pin_start` 为真则 R | R（已终态，仅记审计） |
+| `PART_OF_STOP` | 无转换，但**仍要建立约束**：`part_of_pins += P`、审计（终态不是拒收的理由——旧引用会把它拉起来） | `exec` 未成功→`STOPPED(PART_OF_STOP)`；已有进程→`STOPPING`；两种都 `part_of_pins += P` | →`STOPPING(PART_OF_STOP)`，`part_of_pins += P` | 无转换（幂等，已在集合里）；`pin_start` 为真则 R | 同 `STOPPED`：无转换但 `part_of_pins += P`（`FAILED` 只是视图）；`pin_start` 为真则 R |
 | `INTERNAL_RELEASE` | 无转换（引用照减，重算） | 引用照减后按 §1 重算：可能取消启动落 `STOPPED`，否则无转换 | 引用照减后按 §1 重算：`sum→0` 时 →`STOPPING` | 无转换 | 无转换 |
 | `UNPIN` | 清 pin 后按 §1 重算：可能 →`STARTING` | 清 pin 后重算：可能取消启动落 `STOPPED`，也可能继续 | 清 pin 后重算：`sum→0` 时 →`STOPPING` | 无转换（清 pin，停止照旧走完） | 无转换（清 pin，审计） |
 | `MANAGER_SHUTDOWN` | 无转换 | 无进程→`STOPPED(MANAGER_SHUTDOWN)`；有进程→`STOPPING(MANAGER_SHUTDOWN)` | →`STOPPING(MANAGER_SHUTDOWN)` | 无转换 | 无转换（如实保留失败态） |
@@ -102,7 +102,7 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 - `stop --pin` → 照常停，另置 `pin_stop`；此后 `start` 回 `PINNEDSTOPPED`。
 - 被 `refuse-manual-stop`、`closing` 或 `quarantined` 拦住的情形按 `STATE.md` 10.6 表格处理。
 
-`STOP_REQ` 的其他来源（`internal`、`part-of`、`dependency-lost`、`closing`）必须分别定义其传播、引用释放与授权规则；它们不是用户手动停止，不能设置或清除代表用户意志的 `stop_override`。在这些来源的专属规则写入转换矩阵前，不得把它们直接复用本注的 `manual` 分支。
+`STOP_REQ` 的其余来源**已全部有各自的定义**，不再有“待定义”的了：`MANAGER_SHUTDOWN` 见注 I、`PART_OF_STOP` 见注 J、`INTERNAL_RELEASE` 见注 K、依赖失效走 `DEPS_FAILED`。它们都不是用户手动停止，因此**都不设置也不清除 `stop_override`**，也不得复用本注的 `manual` 分支。
 
 判据不是简单的 `sum(refs)`：必须同时检查引用类别及其所有者。`ACTIVATION` 可被显式用户停止撤销；`DEPENDENCY` 需要依赖失效传播；`INTERNAL` 只能由其持有者解除。
 
@@ -110,7 +110,14 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 
 **注 I：`MANAGER_SHUTDOWN` 与 `CLOSING` 是两件事，别合并**。`CLOSING` 是**全局约束置位**（`desired_state` 被压成 `STOPPED`，此后一切激活全拒）；`MANAGER_SHUTDOWN` 是**逐单元发出的停止请求**，由关闭序列按依赖后序下发给每一个还没停的单元。所以：`CLOSING` 到达某单元时它可能什么都不用做（还没轮到它），而 `MANAGER_SHUTDOWN` 到达时必须走停止流程。三条硬约束：**不置 `stop_override`**（那是用户意志的载体）、**一份引用也不动**（由关闭序列自己按序释放）、**不被 `DEPENDENCY` / `INTERNAL` / `refuse-manual-stop` 挡住**。
 
-**注 J：`PART_OF_STOP` = 强制停 + 配对 `pin_stop`（dinit 的 `stop(true)` + `pinned_stopped`），不做优先级排序**。执行时清该单元的 `MANUAL`（显式启动，dinit 同款）、期望态压 `STOPPED`、置 `pin_stop` 且 `pin_src = PART_OF:<父>`；**不设 `stop_override`**。`pin_stop` 必须能压住账上剩余的 `ACTIVATION`，否则就是"爹停了、儿子刚停又自己爬回来"的死循环。解除只有三条：`unpin`、`start --unpin`、该父收到被受理的 `START_REQ`（配对解除）；**没有任何"需求到达自动解除"的路径**——这正是 `pin` 与 `stop_override` 的区别。落 `FAILED` 时 `pin_stop` 一并清除。
+**注 J：`PART_OF_STOP` = 强制停 + 按父计数的 `pin_stop`（dinit 的 `stop(true)` + `pinned_stopped`），不做优先级排序**。执行时清该单元 `MANUAL`（显式启动，dinit 同款）、期望态压 `STOPPED`、把该父加进 `part_of_pins`；**不设 `stop_override`**。
+
+四条必须同时成立的性质：
+
+1. **按父计数，不是单标签**：`part_of_pins` 是集合。`P1`、`P2` 都 `part-of` 于 C 且都停过，C 同时受两份约束；`P1` 重启只移除 `P1` 那份，`P2` 的仍然压着。单个 `pin_src` 做不到这一点，而且违反“引用只能由所有者释放”——`pin_src` 回答不了“这个 pin 到底是谁的”。
+2. **在 `STOPPED` / `FAILED` 收到也必须建约束**：终态不是拒收的理由。C 已经停着、父 P 此刻停下，仍然要 `part_of_pins += P`，否则 C 账上的旧 `ACTIVATION` 下一刻就能把它拉起来，`part-of` 的停止传播等于没发生。这一格**只加约束、不做进程清理**。
+3. **约束跨越 `STOPPING` 与终态持续存在**，直到对应父级**真正重新被启动**（被受理的 `START_REQ`，只解它自己那份），或用户显式 `unpin` / `start --unpin`（清全部），或关机强解。**父级 `reset` 不解除**：`reset` 只清失败台账，不代表父重新运行；父仍 `STOPPED` 却解了子的锁，子会被旧 `ACTIVATION` 当场拉起。
+4. **落终态时绝不清 pin**。清了就等于把第 2 条又作废一次。
 
 **注 K：`INTERNAL_RELEASE` 只由持有者发出，是账务不是授权**。它减一后按 §1 重算，唯一可能引发的状态转换是 `sum→0` 导致的 `STOPPING`（以及在 `STARTING` 阶段取消启动落 `STOPPED`）。它不能清别的来源、不能置 `stop_override`、不能把计数减成负数；重复释放幂等并记审计。`stop --force` **不许**代替它（`STATE.md` 10.4）。
 
@@ -128,7 +135,8 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 | 被依赖者仍需要的服务，用户 `stop` | **拒绝**；`--force` 先传播 `DEPENDENCY_LOST`，等待依赖者释放各自引用，不得直接清零 `required_by` |
 | 依赖失效与进程正常退出几乎同时到达 | **退出事件优先**（它是硬事实），由它决定本轮 reason 与重启决策；依赖失效随后**抑制重启**（"不重启"覆盖"重启"），终态只落一次 |
 | `part-of` 父级停止，子单元账上仍有 `MANUAL` / `ACTIVATION` | **子必须真停**：`pin_stop` 压住剩余引用，只被 `unpin` / `start --unpin` / 父级重启解除（注 J）；不许出现"停了又自己爬起来" |
-| 父 P 重新启动 | 配对解除子的 `pin_stop`（`pin_src = PART_OF:P`），按需求重算；父没起来就一直钉着 |
+| 两个父 `P1`、`P2` 都 `part-of` 于 C 且都停过，随后只有 `P1` 重启 | 只移除 `P1` 那份，`P2` 的约束仍在，C 不被旧 `ACTIVATION` 拉起 |
+| 父 P 重新启动 | 配对解除子身上 `P` 那一份，按需求重算；其余父的份不受影响 |
 | `part-of` 之后用户 `start` | 回 `PINNEDSTOPPED`，先 `start --unpin` 或 `unpin` 才能跑；`part-of` 不是永久禁令 |
 | `INTERNAL` 持有者释放后 `sum→0` | 经 `INTERNAL_RELEASE` 转 `STOPPING`；在 `STARTING` 阶段则取消启动落 `STOPPED` |
 | 关机时某单元仍被依赖，或它配了 `refuse-manual-stop` | `MANAGER_SHUTDOWN` 照常停止、不被挡，审计写明"关机无视为其所需的引用" |
@@ -150,7 +158,10 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 | 上述服务停下后再来一次连接 | 重新拉起，且 `stop_override` 已清除 |
 | 停止超时且 `pending_start` 存在 | 先落 `STOPPED(STOP_TIMEOUT)`（视图 `FAILED`），同一条 `PROCS_GONE` 尾部转 `STARTING(WAIT_DEPS)`；`pending_start` **不作废**、引用不丢失、且新实例的创建晚于旧进程集合归空 |
 | `part-of` 父级停止，子单元仍有 `MANUAL` / `ACTIVATION` | 子真停且**不自己爬回来**；`ACTIVATION` 解不开 `pin_stop` |
-| `part-of` 之后用户 `start` | 回 `PINNEDSTOPPED`；`start --unpin` 后能跑，且 `pin_src` 已清 |
+| 子已在 `STOPPED`（或 `FAILED` 视图）时父停下 | 仍建立 `part_of_pins` 约束；随后来的连接把子拉不起来 |
+| 父 `reset` 后仍未启动 | **不解**子的 pin；子仍被钉住 |
+| 落终态瞬间 | `pin_stop` 不被清除（否则旧 `ACTIVATION` 下一拍就把服务拉回） |
+| `part-of` 之后用户 `start` | 回 `PINNEDSTOPPED`；`start --unpin` 后能跑，且 `part_of_pins` 与 `user_pin_stop` 均已清 |
 | `INTERNAL_RELEASE` 后 `sum→0` | 转 `STOPPING`；`STARTING` 阶段则取消启动落 `STOPPED`；重复释放不把计数减成负数 |
 | 关机时有单元仍被依赖 / 配了 `refuse-manual-stop` | `MANAGER_SHUTDOWN` 不被挡，且 `stop_override` **未**被置位（它只属于用户意志） |
 | `STARTING` + 别的服务依赖它 + 用户 `stop` | 状态不转换，启动继续走完（注 G 的反向分支） |

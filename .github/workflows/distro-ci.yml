@@ -36,7 +36,7 @@ jobs:
           - { distro: arch, image: menci/archlinuxarm:base-devel, arch: aarch64, keyring: archlinuxarm, runner: ubuntu-24.04-arm }
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.sha }}
           fetch-depth: 0
@@ -93,7 +93,7 @@ jobs:
                     gcc-13 clang-18 lld meson ninja-build file \
                     python3 python3-venv ca-certificates
                   python3 -m venv /opt/meson-venv
-                  /opt/meson-venv/bin/pip install 'meson>=1.4'
+                  /opt/meson-venv/bin/pip install "meson>=1.4"
                   ;;
                 alpine)
                   apk update
@@ -191,7 +191,7 @@ jobs:
 
       - name: Upload distribution evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: distro-${{ matrix.distro }}-${{ matrix.arch }}
           path: evidence/

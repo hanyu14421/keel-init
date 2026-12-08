@@ -352,20 +352,20 @@ struct unit {
     /* 过程组：随四态变化 */
     ...
     /* 终态记录组：唯一写者是 landing */
-    struct { reason_t reason; bool stop_timed_out;
+    struct { reason_t reason;
              int last_exit_status; bool has_exit_status;
              int last_exec_error; fail_snapshot_t last_failure; } terminal;
 };
 ```
 
-**为什么把它们从四态里摘出来**：dinit 把这批事实随手写在"正在进行的动作"里，于是"为什么结束"由"谁在收尾"决定。改成穷尽往外搬之后，这批字段的用途只剩三种——`is_failed()`、展示"上回怎么停的"、给依赖者算 `satisfied`——写作入口也只剩一个：
+**为什么把它们从四态里摘出来**：dinit 把这批事实随手写在"正在进行的动作"里，于是"为什么结束"由"谁在收尾"决定。改成穷尽往外搬之后，这批字段的用途只剩三种——`is_failed()`、展示"上回怎么停的"、给依赖者算 `satisfied`——写作入口也只剩一个（唯一的例外见下面映射表的"停止超时"一行，它天生是过程事实）：
 
 | dinit 里散在四态/动作里的东西 | 在我们这儿归终态 | 依据 |
 |---|---|---|
 | "要不要重启"的判据（`stopped()` 一个表达式、`do_stop()` 一段 if 链，两份） | 落点判决第 4 行**一处** | `LANDING.md` 第 6 节 |
 | 本轮结束成因 `stop_reason`（`stopped` / `failed_to_start` / `do_stop` 各写一次） | `terminal.reason`，由结束事件类型定，**不许调用方传入** | `LANDING.md` 第 4 节末 |
 | 退出证据（dinit 在 child watcher 里随手写） | `terminal.last_exit_status` / `has_exit_status` | 4.8 |
-| 停止超时（dinit 只作为 `TIMEDOUT` 一种 reason） | `terminal.stop_timed_out` 单独记事实 | 4.4 |
+| 停止超时（dinit 只作为 `TIMEDOUT` 一种 reason） | **不进终态**：超时事实本身留在过程组（`stop_timed_out`），只把**结论** `reason=STOP_TIMEOUT` 交由落点写；因为超时发生在 `STOPPING` 里、落点之前就要读它 | 4.4 |
 | 上一轮失败快照 | `terminal.last_failure` | 第 6 节 |
 | "只由外部请求离开"的出门规则 | 终态自己的规则，四态里不重复写 | 4.2 |
 
@@ -388,7 +388,7 @@ struct unit {
 | `last_transition_time` | 时间戳 | 仅主状态切换时写 |
 | `terminal.last_failure` | 上一轮失败快照 | 落终态且视图为 `FAILED` 时写 |
 | `reload_pending` | 有配置变更待生效 | 重载时置位 |
-| `terminal.stop_timed_out` | 本轮停止是超时收尾的（终态佐证） | 停止超时时置位、落终态定稿；新尝试清零 |
+| `stop_timed_out` | 本轮停止已超时（**过程组**：超时发生在 `STOPPING`，落点要读它，所以它不是落点写的） | 停止超时路径置位；新尝试清零 |
 | `stop_override` | 用户显式停止意图 | `stop` 置位；新外部需求清除（10.6） |
 | `pin_start` | 钉在运行态（dinit `pinned_started`）：期望态为 `STOPPED` 也拒绝停止 | `start --pin` 置位；只有 `unpin` 与关机时清除 |
 | `pin_stop` | **派生**：`user_pin_stop \|\| part_of_pins ≠ ∅`。钉在停止态（dinit `pinned_stopped`）：期望态为 `STARTED` 也拒绝启动 | 无人直接写，由下面两行算出 |

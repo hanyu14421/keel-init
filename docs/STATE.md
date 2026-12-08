@@ -198,11 +198,12 @@ socket 与 timer 的区别正在这里：**socket 连接到达是外部真实需
 | 进程非 0 退出 | `EXIT_FAILURE` | 更新为退出码 | 不变 |
 | 进程被信号杀死 | `SIGNAL` | 更新为信号号 | 不变 |
 | **exec 失败（从未创建进程）** | `EXEC_FAILED` | **不变，保留上一轮真实证据** | 记录 exec 的 errno |
-| 启动超时（无进程） | `START_TIMEOUT` | **不变** | 不变 |
-| 停止超时 | `STOP_TIMEOUT` | **仅在清理期间确实收到新的进程退出状态时更新；否则不变** | 不变 |
+| 启动超时（本轮从未创建主进程） | `START_TIMEOUT` | **不变** | 不变 |
+| 启动超时（主进程已创建，清理后退出） | `START_TIMEOUT` | 更新为主进程真实 wait 状态 | 不变 |
+| 停止超时 | `STOP_TIMEOUT` | 若主进程此前尚未退出、且之后被收割，则更新为其真实 wait 状态；否则不变 | 不变 |
 | reset | `CLEARED` | **不变**（证据保留） | 不变 |
 
-**核心一条：只有真实进程退出事件才能写 `last_exit_status`，且写入的是该进程实际 wait 状态。** `reason` 记录导致本轮终止的生命周期原因，`last_exit_status` 记录真实退出事实，两者不必相同。例如 READY 超时后管理器发出 SIGKILL，最终 wait 状态应写入 `last_exit_status`，但本轮 `reason` 仍为 `START_TIMEOUT`；不能把清理动作造成的信号退出误记成独立的 `SIGNAL` 故障。exec 从未成功、没有进程退出时，退出证据保持不变，exec 错误另立 `last_exec_error`。
+**核心一条：`last_exit_status` 只记录该单元主服务进程（main process）的真实 wait 状态，不记录任意子进程或 cgroup 成员的退出状态。** 只有管理器实际收割到主进程退出时才更新；主进程退出结果与最终终止原因可以不同。例如 READY 超时后管理器向主进程发出 SIGKILL，最终 wait 状态应写入 `last_exit_status`，但本轮 `reason` 仍为 `START_TIMEOUT`；不能把清理动作造成的信号退出误记成独立的 `SIGNAL` 故障。若主进程此前已经退出，后续清理子进程不得覆盖它的退出证据。exec 从未成功、没有主进程退出时，退出证据保持不变，exec 错误另立 `last_exec_error`。
 
 **`last_exit_status` 允许"空"**，并且必须有一个 `has_exit_status` 布尔与之配对。原因很实在：首次启动就 exec 失败时，这个单元**从未有过退出码**——此时 `last_exit_status = 0` 会被读成"正常退出"。用一个显式的 `has_exit_status = false` 表示"从未有过真实退出"，比给它填 0 或填 -1 都诚实。
 
@@ -458,6 +459,8 @@ HOLD 语义有一个必然的循环依赖，必须先破掉：
 |---|---|
 | 只有 `MANUAL` | 撤销 `MANUAL`，置 `stop_override`，进 `STOPPING` |
 | 只有 `ACTIVATION`（典型：socket/timer 激活的常驻服务） | **允许**：清空 `socket_refs` / `timer_ref`、置 `stop_override`、进 `STOPPING`。激活的"等它跑"被用户意志否决 |
+| `MANUAL` + `ACTIVATION`，且无 `DEPENDENCY` / `INTERNAL` | **允许**：撤销 `MANUAL`，清空当前 `ACTIVATION` 来源，置 `stop_override`，进 `STOPPING` |
+| 有 `INTERNAL` | **拒绝**（报告持有者）；`INTERNAL` 只能由其所有者解除，`--force` 也不得直接清零 |
 | 有 `DEPENDENCY` | 普通 `stop` **拒绝**（"仍被 N 个依赖者需要"）。`--force` 才允许打破依赖保持；必须先向所有直接依赖者提交 `DEPENDENCY_LOST`，让依赖者按自己的状态机停止并由其所有者路径释放 `DEPENDENCY` 引用。禁止直接把 `required_by` 计数清零 |
 | 配置了 `refuse-manual-stop` | 拒绝（只挡 `MANUAL` 来源的停止请求）；`--force` 可绕过并写审计 |
 | `quarantined` | 拒绝状态转换（可清账，状态不变，见注 F） |

@@ -6,7 +6,7 @@
 
 - **设计冻结**：`docs/` 五份文档（`STATE.md` / `FAILED.md` / `STATE-MATRIX.md` / `LANDING.md` / `PRINCIPLES.md`），冻结清单见 `docs/FREEZE.md`。
 - **M1 五态核心**：`src/keel_lifecycle.c` + `src/keel_lifecycle.h`。纯状态机：给一个单元和一个事件，算出新状态与副作用标记。**不 fork、不 kill、不碰文件描述符、不接 PID 1**。
-- **测试**：`tests/lifecycle/`，41 个确定性场景（事件由测试喂进去，不 sleep、不看时序），行为基线 `tests/golden/lifecycle-41.trace` 逐字节比对。
+- **测试**：`tests/lifecycle/`，41 个确定性场景（事件由测试喂进去，不 sleep、不看时序），行为基线 `tests/golden/lifecycle-43.trace` 逐字节比对。
 - **不变量检查器**：`src/keel_invariants.c`，14 条生命周期约束，接在 `fresh()` 与每一次 `step()` 上；自测独立可执行 `invariants_test`。
 - **覆盖台账**：`docs/TEST-MATRIX.md`（138 格，一行一格），由 `scripts/matrix_ledger.py` 从矩阵与场景标注生成，CI 校验是否同步。
 - **人工接管**：只有约束、没有实现，见 `docs/TAKEOVER.md`。

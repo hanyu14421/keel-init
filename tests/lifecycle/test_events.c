@@ -59,3 +59,58 @@ void t_pending_start_gate(void)
     CHECK(u.attempt_gen == gen_before + 1);
     CHECK(!u.pending_start);
 }
+
+/* covers: STOPPED+START_REQ, STOPPING+START_REQ */
+void t_new_round_clears_stop_override(void)
+{
+    /* 停着的单元记下"已受理的停止事实"，再启动必须清掉它 */
+    keel_unit a = fresh();
+    step(&a, ev(KEEL_EV_STOP_REQ));
+    CHECK(a.stop_override);
+    step(&a, ev(KEEL_EV_START_REQ));
+    CHECK(a.st == KEEL_STARTING);
+    CHECK(!a.stop_override);       /* open_round 复位：上一轮的停止意图不约束新一轮 */
+    CHECK(keel_check_invariants(&a) == 0);
+
+    /* STOPPING 里排队，落点兑现时同样要清 */
+    keel_unit b = fresh();
+    step(&b, ev(KEEL_EV_START_REQ));
+    step(&b, ev(KEEL_EV_PROC_CREATED));
+    step(&b, ev(KEEL_EV_READY));
+    step(&b, ev(KEEL_EV_STOP_REQ));
+    CHECK(b.stop_override);
+    step(&b, ev(KEEL_EV_START_REQ));    /* 只排队 */
+    step(&b, ev(KEEL_EV_PROCS_GONE));   /* 清理完毕 → 兑现，开新一轮 */
+    CHECK(b.st == KEEL_STARTING);
+    CHECK(!b.stop_override);
+    CHECK(keel_check_invariants(&b) == 0);
+}
+
+/* covers: STARTING+DEPS_FAILED, STOPPED+DEPS_FAILED */
+void t_deps_failed_reference_contract(void)
+{
+    /* 契约：每次有效 DEPS_FAILED 恰好撤销一份依赖引用（M1 只在 refs==1 时成立） */
+    keel_unit a = fresh();
+    step(&a, ev(KEEL_EV_START_REQ));    /* 唯一来源是依赖 → refs=1 */
+    step(&a, ev(KEEL_EV_DEPS_FAILED));
+    CHECK(a.st == KEEL_STOPPED);
+    CHECK(a.refs == 0);                 /* 恰好减一，不许减成负数 */
+
+    /* 重复的失效事件落在 STOPPED：R，不再动引用 */
+    keel_outcome o = step(&a, ev(KEEL_EV_DEPS_FAILED));
+    CHECK(!o.changed);
+    CHECK(a.refs == 0);
+    CHECK(keel_check_invariants(&a) == 0);
+
+    /* 有进程的一条：撤销引用后进 STOPPING，落点仍是 OK，不是失败 */
+    keel_unit b = fresh();
+    step(&b, ev(KEEL_EV_START_REQ));
+    step(&b, ev(KEEL_EV_PROC_CREATED));
+    step(&b, ev(KEEL_EV_DEPS_FAILED));
+    CHECK(b.st == KEEL_STOPPING);
+    CHECK(b.refs == 0);
+    step(&b, ev(KEEL_EV_PROCS_GONE));
+    CHECK(b.st == KEEL_STOPPED);
+    CHECK(b.clear == KEEL_CLEAR_OK);
+    CHECK(keel_check_invariants(&b) == 0);
+}

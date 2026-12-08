@@ -291,4 +291,23 @@
 41 8 ev5 gen0 pay0 -> 4 0 0 1 0 0 refs=1 pend=0 ovr=0 gen=1 dec=0 not=1 sat=0 pe=0 ge=0 af=1 dly=0 hx=1 xs=0 ck=5 oc=1 os=0 orj=0 otj=0 onw=0 ont=0 odc=0
 41 9 ev10 gen0 pay0 -> 4 1 0 1 0 0 refs=1 pend=0 ovr=0 gen=1 dec=1 not=1 sat=0 pe=0 ge=1 af=0 dly=0 hx=1 xs=0 ck=3 oc=1 os=0 orj=0 otj=0 onw=0 ont=0 odc=1
 # end 41 asserts 11
-# scenarios 41
+# scenario 42 t_new_round_clears_stop_override
+42 1 ev1 gen0 pay0 -> 0 0 0 0 0 0 refs=0 pend=0 ovr=1 gen=0 dec=0 not=0 sat=0 pe=0 ge=1 af=0 dly=0 hx=0 xs=0 ck=2 oc=1 os=0 orj=0 otj=0 onw=0 ont=0 odc=0
+42 2 ev0 gen0 pay0 -> 1 0 1 0 0 0 refs=1 pend=0 ovr=0 gen=1 dec=0 not=0 sat=0 pe=0 ge=1 af=0 dly=0 hx=0 xs=0 ck=1 oc=1 os=0 orj=0 otj=0 onw=1 ont=0 odc=0
+42 3 ev0 gen0 pay0 -> 1 0 1 0 0 0 refs=1 pend=0 ovr=0 gen=1 dec=0 not=0 sat=0 pe=0 ge=1 af=0 dly=0 hx=0 xs=0 ck=1 oc=1 os=0 orj=0 otj=0 onw=1 ont=0 odc=0
+42 4 ev2 gen0 pay0 -> 1 0 3 0 0 0 refs=1 pend=0 ovr=0 gen=1 dec=0 not=0 sat=0 pe=1 ge=0 af=1 dly=0 hx=0 xs=0 ck=1 oc=1 os=0 orj=0 otj=0 onw=0 ont=0 odc=0
+42 5 ev4 gen0 pay0 -> 2 0 0 0 0 0 refs=1 pend=0 ovr=0 gen=1 dec=0 not=0 sat=1 pe=1 ge=0 af=0 dly=0 hx=0 xs=0 ck=0 oc=1 os=0 orj=0 otj=0 onw=0 ont=0 odc=0
+42 6 ev1 gen0 pay0 -> 3 0 0 2 0 3 refs=0 pend=0 ovr=1 gen=1 dec=0 not=1 sat=0 pe=1 ge=0 af=0 dly=0 hx=0 xs=0 ck=1 oc=1 os=0 orj=0 otj=0 onw=0 ont=3 odc=0
+42 7 ev0 gen0 pay0 -> 3 0 0 2 0 3 refs=1 pend=1 ovr=1 gen=1 dec=0 not=1 sat=0 pe=1 ge=0 af=0 dly=0 hx=0 xs=0 ck=1 oc=1 os=0 orj=0 otj=0 onw=0 ont=0 odc=0
+42 8 ev10 gen0 pay0 -> 1 0 1 0 0 0 refs=1 pend=0 ovr=0 gen=2 dec=0 not=0 sat=0 pe=0 ge=1 af=0 dly=0 hx=0 xs=0 ck=1 oc=1 os=0 orj=0 otj=0 onw=1 ont=0 odc=0
+# end 42 asserts 8
+# scenario 43 t_deps_failed_reference_contract
+43 1 ev0 gen0 pay0 -> 1 0 1 0 0 0 refs=1 pend=0 ovr=0 gen=1 dec=0 not=0 sat=0 pe=0 ge=1 af=0 dly=0 hx=0 xs=0 ck=1 oc=1 os=0 orj=0 otj=0 onw=1 ont=0 odc=0
+43 2 ev9 gen0 pay0 -> 0 0 0 5 1 0 refs=0 pend=0 ovr=0 gen=1 dec=0 not=0 sat=0 pe=0 ge=1 af=0 dly=0 hx=0 xs=0 ck=2 oc=1 os=0 orj=0 otj=0 onw=0 ont=0 odc=0
+43 3 ev9 gen0 pay0 -> 0 0 0 5 1 0 refs=0 pend=0 ovr=0 gen=1 dec=0 not=0 sat=0 pe=0 ge=1 af=0 dly=0 hx=0 xs=0 ck=2 oc=0 os=0 orj=0 otj=0 onw=0 ont=0 odc=0
+43 4 ev0 gen0 pay0 -> 1 0 1 0 0 0 refs=1 pend=0 ovr=0 gen=1 dec=0 not=0 sat=0 pe=0 ge=1 af=0 dly=0 hx=0 xs=0 ck=1 oc=1 os=0 orj=0 otj=0 onw=1 ont=0 odc=0
+43 5 ev2 gen0 pay0 -> 1 0 3 0 0 0 refs=1 pend=0 ovr=0 gen=1 dec=0 not=0 sat=0 pe=1 ge=0 af=1 dly=0 hx=0 xs=0 ck=1 oc=1 os=0 orj=0 otj=0 onw=0 ont=0 odc=0
+43 6 ev9 gen0 pay0 -> 3 0 3 5 0 0 refs=0 pend=0 ovr=0 gen=1 dec=0 not=0 sat=0 pe=1 ge=0 af=1 dly=0 hx=0 xs=0 ck=1 oc=1 os=0 orj=0 otj=0 onw=0 ont=0 odc=0
+43 7 ev10 gen0 pay0 -> 0 0 0 5 1 0 refs=0 pend=0 ovr=0 gen=1 dec=0 not=0 sat=0 pe=0 ge=1 af=0 dly=0 hx=0 xs=0 ck=2 oc=1 os=0 orj=0 otj=0 onw=0 ont=0 odc=0
+# end 43 asserts 10
+# scenarios 43

@@ -1,6 +1,6 @@
-# 测试拆分与矩阵扩充方案（待审）
+# 测试拆分与矩阵扩充方案
 
-状态：**S1 已执行**（S2–S4 未开始，逐阶段等批准）。
+状态：**S1 / S2 / S3 已执行**，S4 未开始（逐阶段等批准）。执行记录在 §11（S2）、§12（S3）。
 
 S1 执行结果与方案的两处偏差，已按实际情况落定：
 
@@ -186,7 +186,7 @@ CI 增加一步：测试进程设 `KEEL_TRACE=<tmp>` 时导出 trace 并与 gold
 
 - 六个场景文件里 22 个 `keel_unit u; keel_unit_init(&u);` 全部改为 `keel_unit u = fresh();`（含 `a`/`b`/`v` 三个多单元场景），入口唯一化。
 - `fresh()` 初始化后立刻检查初始帧，违反即报「场景名 + step 0 + 编号」。
-- 执行顺序与 golden 格式未动：`fresh()` 不写 trace，接线前后 `tests/golden/lifecycle-19.trace` md5 不变（S3 起该文件改名 `lifecycle-41.trace`，见 §12）（`5fd87efbaa51bcdf132035f3ef6f6bc2`）。
+- 执行顺序与 golden 格式未动：`fresh()` 不写 trace，接线前后 `tests/golden/lifecycle-19.trace` md5 不变（S3 起该文件改名 `lifecycle-43.trace`，见 §12）（`5fd87efbaa51bcdf132035f3ef6f6bc2`）。
 - **唯一无法走 `fresh()` 的地方**及其原因：`tests/lifecycle/test_invariants.c` 里的 `init_unit()`。它是检查器自测，要构造状态机永远走不到的非法帧，且该可执行不链接 `harness.c`（`fresh()` 依赖 harness 的全局场景名与失败计数）。它的初始帧单独检查：`t_legal_frames()` 第一项就是 `keel_check_invariants(&u) == 0`。
 
 ### 11.3 harness 接线
@@ -252,3 +252,15 @@ CI 增加一步：测试进程设 `KEEL_TRACE=<tmp>` 时导出 trace 并与 gold
 
 - `PROC_CREATED`、`PROC_EXIT_SIG`、`SCAN`、`CLEANUP_TIMEOUT`、`CLEANUP_FAILED` 在 `src/` 里有分支，但 `STATE-MATRIX.md` §4 没有对应行。其中 `PROC_CREATED` / `EXEC_STARTED` 的合并口径已被裁定为**不合并**，`PROC_EXIT_SIG` 应视作 `PROC_EXIT_FAIL` 的同类但 `cause=SIGNAL`；三者都需要补矩阵行才能进台账格子。
 - `MANAGER_SHUTDOWN` 在矩阵五列都有明确转换，代码里 `KEEL_EV_SHUTDOWN` 枚举存在但没有任何 `case`——关机语义整体尚未实现（对应 `STATE.md` 4.7 的部分也还没有代码落点）。
+
+### 12.6 两处补充（评审后追加）
+
+**`stop_override` 的新轮复位已有测试证据**。`open_round()` 里 `stop_override = false` 是 S3 期间第六处行为变化，原先只藏在开轮辅助函数里。现由 `t_new_round_clears_stop_override` 明确断言两条路径：`STOPPED + STOP_REQ` 置真后 `START_REQ` 开轮必须清；`STOPPING` 里排队、落点兑现开新轮时同样必须清。
+
+**`DEPS_FAILED` 的引用契约（M1 的假设，必须写明）**。`refs` 是聚合计数、不带来源身份，`if (refs > 0) refs--` 实际上依赖一条事件契约：**每次有效的 `DEPS_FAILED` 恰好对应一份依赖引用**。三个问题目前的答案：
+
+1. **事件是否保证只对有效依赖失效发送一次？** 不保证。M1 只有两道间接保护：状态一旦离开 `STARTING` / `RUNNING`，重复事件就落到 `STOPPED`（`R`，不动引用）或 `FAILED`（`R`）；以及旧的 `attempt_gen` 被丢弃。`t_deps_failed_reference_contract` 断言了这条重复路径。
+2. **重复事件是否可能误减其他来源的引用？** 会。`refs > 1` 且仍在 `STARTING` / `RUNNING` 时，代码无法区分"哪一份"被撤销。M1 只在 `refs == 1` 的单来源情形下验证，多来源情形记为**未决**，等引入按来源拆分的引用结构（随 `INTERNAL_RELEASE` / `UNPIN` 一起）时处理——不能长期把 `refs` 当成"可以随便减一的数字"。
+3. **`refs == 0` 时收到 `DEPS_FAILED` 如何审计？** 当前 `if (refs > 0)` 保证不减成负数，但 M1 没有审计设施，既不记事件也不报错。这是缺口，登记在此，实现审计后补。
+
+**台账的能力边界（别把它当行为证明）**。`matrix_ledger.py` 读的是 `covers` 注释，它能保证"矩阵行与台账同步、场景标注与台账同步、有标注才记账、CI 挡住脱节"，但**不能独立证明场景真的进入了那个状态再发那个事件**——它不执行测试，也不是分支覆盖率。台账里的"覆盖 60 格"准确说法是"60 格有场景声明覆盖，且该场景在现有测试里被执行"。

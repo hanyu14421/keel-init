@@ -3,15 +3,17 @@
 由 `scripts/matrix_ledger.py --write` 从 `docs/STATE-MATRIX.md` 的表头与
 `tests/lifecycle/*.c` 里的 `/* covers: 状态+事件 */` 标注生成。语义权威是
 `STATE.md`，矩阵权威是 `STATE-MATRIX.md`；本文件只回答“这一格有没有人管”。
+它读的是 `covers` 注释，**不执行测试**：“覆盖”= 有场景声明了这一格且该场景
+在测试里被执行，既不是形式化证明，也不是分支覆盖率。
 
 四类结论：`覆盖` / `未覆盖：待补` / `尚未覆盖：事件未实现` / `尚未覆盖：来源不可区分`。
 
 | 事件 | 状态 | 结论 |
 |---|---|---|
-| `START_REQ` | `STOPPED` | 覆盖：t_stopped_start_req_opens_round |
+| `START_REQ` | `STOPPED` | 覆盖：t_new_round_clears_stop_override, t_stopped_start_req_opens_round |
 | `START_REQ` | `STARTING` | 覆盖：t_failed_settled_multi_start, t_starting_duplicate_start_req |
 | `START_REQ` | `RUNNING` | 覆盖：t_running_illegal_events_noop |
-| `START_REQ` | `STOPPING` | 覆盖：t_stopping_start_req_queue |
+| `START_REQ` | `STOPPING` | 覆盖：t_new_round_clears_stop_override, t_stopping_start_req_queue |
 | `START_REQ` | `F(term)` | 覆盖：t_pending_start_gate |
 | `START_REQ` | `F(settled)` | 覆盖：t_failed_settled_multi_start, t_failed_settled_start |
 | `START_REQ(timer)` | `STOPPED` | 尚未覆盖：来源不可区分 |
@@ -56,8 +58,8 @@
 | `DEPS_READY` | `STOPPING` | 尚未覆盖：事件未实现 |
 | `DEPS_READY` | `F(term)` | 尚未覆盖：事件未实现 |
 | `DEPS_READY` | `F(settled)` | 尚未覆盖：事件未实现 |
-| `DEPS_FAILED` | `STOPPED` | 覆盖：t_stopped_illegal_events_noop |
-| `DEPS_FAILED` | `STARTING` | 覆盖：t_starting_deps_failed_two_paths |
+| `DEPS_FAILED` | `STOPPED` | 覆盖：t_deps_failed_reference_contract, t_stopped_illegal_events_noop |
+| `DEPS_FAILED` | `STARTING` | 覆盖：t_deps_failed_reference_contract, t_starting_deps_failed_two_paths |
 | `DEPS_FAILED` | `RUNNING` | 覆盖：t_dependency_lost_timeout |
 | `DEPS_FAILED` | `STOPPING` | 覆盖：t_normal_stop |
 | `DEPS_FAILED` | `F(term)` | 覆盖：t_failed_illegal_events_noop |

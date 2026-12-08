@@ -107,6 +107,8 @@ def build_text():
     out.append("由 `scripts/matrix_ledger.py --write` 从 `docs/STATE-MATRIX.md` 的表头与")
     out.append("`tests/lifecycle/*.c` 里的 `/* covers: 状态+事件 */` 标注生成。语义权威是")
     out.append("`STATE.md`，矩阵权威是 `STATE-MATRIX.md`；本文件只回答“这一格有没有人管”。")
+    out.append("它读的是 `covers` 注释，**不执行测试**：“覆盖”= 有场景声明了这一格且该场景")
+    out.append("在测试里被执行，既不是形式化证明，也不是分支覆盖率。")
     out.append("")
     out.append("四类结论：`覆盖` / `未覆盖：待补` / `尚未覆盖：事件未实现` / `尚未覆盖：来源不可区分`。")
     out.append("")

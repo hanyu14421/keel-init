@@ -61,6 +61,8 @@ int main(void)
     RUN(t_failed_illegal_events_noop);
     RUN(t_starting_deps_failed_two_paths);
     RUN(t_proc_exit_ok_both_stages);
+    RUN(t_new_round_clears_stop_override);
+    RUN(t_deps_failed_reference_contract);
 #undef RUN
 
     sc_total = no;

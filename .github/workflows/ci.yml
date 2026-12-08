@@ -1,0 +1,15 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: 装工具链
+        run: sudo apt-get update && sudo apt-get install -y gcc meson ninja-build
+      - name: 行数上限（任何文件 ≤700）
+        run: ./scripts/check_lines.sh
+      - name: 配置与构建（-Werror）
+        run: meson setup build && ninja -C build
+      - name: 冒烟测试
+        run: ./tests/smoke.sh

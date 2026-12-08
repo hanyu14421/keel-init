@@ -110,7 +110,7 @@ bool is_settled(const keel_unit *u)
 
 void keel_unit_init(keel_unit *u)
 {
-    memset(u, 0, sizeof(*u));
+    *u = (keel_unit){ 0 }; /* 复合字面量清零：不碰 memset，类型一变也不会漏字段 */
     u->st = KEEL_STOPPED;
     u->sub = KEEL_TERMINATING; /* 只在 FAILED 有意义 */
     u->clear = KEEL_CLEAR_NONE;
@@ -548,8 +548,7 @@ static void do_failed(keel_unit *u, keel_input in, keel_outcome *out)
 
 keel_outcome keel_dispatch(keel_unit *u, keel_input in)
 {
-    keel_outcome out;
-    memset(&out, 0, sizeof(out));
+    keel_outcome out = { 0 };
 
     /* 代际校验：旧一轮的迟到事件整条丢弃（不是部分吸收） */
     if (in.gen != 0 && in.gen != u->attempt_gen) {

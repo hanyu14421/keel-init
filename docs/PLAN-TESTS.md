@@ -153,3 +153,60 @@ CI 增加一步：测试进程设 `KEEL_TRACE=<tmp>` 时导出 trace 并与 gold
 - `scripts/check_lines.sh` 的 700 行上限要覆盖 `tests/lifecycle/` 子目录（现在是 Glob 全扫，确认一下再改）。
 - 风险一：golden trace 让"任何语义变更都要连带改 golden"，好处是变更可见，代价是提交会多一点；这条按第 6 节规则办。
 - 风险二：属性测试容易写成"随机走一遍、什么都没断言"。对策是第 8 节的生成器偏置与三条硬性质，先小规模验证生成器能造出 `F(term)` 与"超时后干净"两种边界态，再加轮数。
+
+## 11. S2 执行记录（不变量检查器）
+
+范围按批准的口径：只做检查器本体、harness 接线、检查器自测，以及"新测试直接暴露的真实缺陷"。没有重构状态机、没有改事件语义、没有动 S3/S4。
+
+### 11.1 I1–I14 的精确条件与设计依据
+
+- **I1** 状态值必须是五态之一。依据 `STATE.md §2`（没有第六个存储态）。
+- **I2** 子阶段只能是 `TERMINATING` / `SETTLED`。依据 `FAILED.md 2.2`。
+- **I3** 只在 `FAILED` 里做双向等价：`sub == SETTLED` ⇔ `is_settled()`。依据 `FAILED.md 2.2`（子阶段只由 `is_settled()` 判）。**收窄理由**：`STARTING` 时资源通常也是干净的（exec 还没创建进程），"干净"本身不代表终态，所以不能把等价关系扩展到全部状态；`STOPPED` 的干净另由 I4 负责。
+- **I4** `STOPPED` ⇒ 无进程 ∧ 组空 ∧ 无在途 ∧ 无延迟 ∧ 无 `pending_start` ∧ `refs == 0`。依据 `STATE.md §2`（STOPPED 是唯一可以放心重开的态）与注 L。
+- **I5** `action_inflight` ⇒ 状态 ∈ {`STARTING`, `STOPPING`, `FAILED`}。依据 `is_settled()` 的定义域：等就绪、等收尸、等排空都算在途。**允许 `STARTING`**：`PROC_CREATED` 之后到 `READY` 之前确实有动作在途。
+- **I6** `delayed` ⇒ 状态 ∈ {`STARTING`, `FAILED`}。依据：延迟任务只来自重启退避与 socket 激活。**当前 `delayed` 在 `src/` 里没有任何置真点**，这条在 M1 上是空真，登记在未覆盖清单。
+- **I7** `decided_at_gen <= attempt_gen`，且 `sub == SETTLED` ⇒ `decided_at_gen == attempt_gen`。依据 `FAILED.md 4.6`。
+- **I8** `notified_gen <= attempt_gen`，且 `notified_gen != 0` ⇒ `satisfied == false`。依据 `FAILED.md 4.5`。
+- **I9** `satisfied` ⇒ 状态必须是 `RUNNING`。依据 `STATE.md`：`satisfied` 只在 `RUNNING` 为真；离开可用态那一刻就翻 `false`。oneshot 成功退出落 `STOPPED` 时 `satisfied` 也是 `false`，所以不加 oneshot 例外。
+- **I10** 退出证据编码合法：无证据 ⇒ `exit_status == 0`；有证据 ⇒ 低 7 位非零时只能是信号号，低 7 位为零时只能是 `(code << 8)`。依据 `FAILED.md 2.3` 与 `keel_input.payload` 的三条写入路径。
+- **I11** `pending_start` ⇒ 状态 ∈ {`STOPPING`, `FAILED`}。依据注 L。
+- **I12** `stop_override` ⇒ 状态 ∈ {`STOPPED`, `STOPPING`, `FAILED`}。依据 `STATE-MATRIX.md` 的 `STOPPED + STOP_REQ` 一格：停着的单元也会记下"已受理的停止请求"这一事实，所以 `STOPPED` 是合法取值。
+- **I13** `attempt_gen == 0` ⇒ `cause == NONE` ∧ `phase == NONE` ∧ `decided_at_gen == 0` ∧ `notified_gen == 0` ∧ `!ever_satisfied`。依据注 M。
+- **I14** 状态为 `STARTING` / `RUNNING` ⇒ `cause == NONE`。依据 `STATE.md 4.5`：`cause` 是"离开可用态"的原因，开轮时清空。
+
+### 11.2 接口
+
+- `unsigned keel_check_invariants(const keel_unit *)` 返回违反项位掩码（`KEEL_INV_*`，一位一条），0 表示全部符合。用掩码而不是"第一个错误返回"，是为了满足"能报告多个问题"。
+- `const char *keel_inv_str(unsigned bit)` 返回稳定编号与一句话说明；未知位返回 `"unknown"`。
+- `unsigned keel_inv_count(void)` 返回 14，供自检遍历。
+- 纯读：不写任何字段，不修复，不转状态，不调用 `keel_dispatch()`。
+
+### 11.3 harness 接线
+
+- 新增 `keel_unit fresh(void)`：初始化后立刻检查一次初始帧。
+- `step()` 分发事件后立刻检查，违反就打印 `INVARIANT <场景名> step <序号> -> | I<n> ...` 并计入失败。
+- 闸门只打印，不修改状态：trace 里没有新增字段，正常路径下 golden 不受影响。
+- "不许绕过 `step()`" 目前是约定 + 代码评审项，没有机械强制手段（`keel_dispatch` 仍是外部可见符号）；检查器自测是唯一例外，它测的是检查器本身，且必须构造状态机走不到的帧。
+
+### 11.4 新测试暴露的三处真实缺陷（已修）
+
+三处都是**字段簿记**问题，不是语义问题：状态转换的判定没变，只是某些字段在新状态下被留成了旧值。
+
+1. **开轮不复位子阶段**：三处开轮路径（`enter_starting()`、`FAILED(SETTLED)` 收到 `START_REQ` 直接开门、`settle_and_decide()` 兑现 `pending_start`）都没有把 `sub` 归回 `TERMINATING`。结果 `STARTING` 带着上一轮的 `SETTLED`，`decided_at_gen` 也停在旧代际——I7 直接报出来。
+2. **`READY` 之后仍在途**：`PROC_CREATED` 把 `action_inflight` 置真，`READY` 没有清。于是整个 `RUNNING` 期间都宣称"有生命周期动作在途"，I5 报出来。`is_settled()` 恰好因为 `proc_exists` 也参与判定而没有出现错误结果，所以这个错误一直被掩盖。修法是在 `READY` 清掉它（在途动作 = 发信号未收尸 / 等组排空）。
+3. **`reset` 不清引用**：`reset` 把 `FAILED(SETTLED)` 洗成 `STOPPED` 时保留了 `refs`，于是出现"停着但还有别人要它跑"的 `STOPPED`，I4 报出来。修法是在 `reset` 里 `refs = 0`（"清账"包含引用归零）。
+
+连带影响：`test_events.c` 里 `t_pending_start_gate` 有一条断言原本在"兑现排队请求之后"检查 `sub == SETTLED` — 它检查的正是第 1 条缺陷的残留值。改为检查 `o.decided_now` 与 `sub == TERMINATING`（同一提交内已经是新一轮）。断言总数 135 → 136。
+
+### 11.5 golden 更新
+
+`tests/golden/lifecycle-19.trace` 已随这三处修复重新生成（md5 `5fd87efbaa51bcdf132035f3ef6f6bc2`），差异只出现在 `af`（`action_inflight`）与 `sub` 两列的若干行，以及场景 11 的断言计数。按第 6 节规则，这是"有意改语义必须同提交更新 golden"，原因即 11.4 的三条。
+
+### 11.6 检查器自测（`tests/lifecycle/test_invariants.c`，独立可执行）
+
+- 合法帧：初始态 + 通过 `keel_dispatch` 走到的每个已定义状态（含 `F(term)` / `F(SETTLED)` / 从未建进程的 `EXEC_FAILED`），掩码全 0。
+- 单条违反：I1–I14 各有至少一个手工构造的帧，断言掩码**恰好等于那一位**（不是"含有那一位"），这样多报或少报都会失败。
+- 多条违反：两组，断言掩码精确等于预期几位之并。
+- 纯检查：`tool` 快照逐字段比较（26 个字段显式列出），**不用 `memcmp`**；非法帧与合法帧各测一次，检查前后逐字段一致。
+- 诊断接口：14 条名字都以 `I` 开头，`keel_inv_count() == 14`。

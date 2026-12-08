@@ -42,6 +42,7 @@ test_inc = [inc, include_directories('tests/lifecycle')]
 
 core = static_library('keel_lifecycle',
   'src/keel_lifecycle.c',
+  'src/keel_invariants.c',
   include_directories : inc)
 
 # 一个可执行，源文件按职责拆开：harness（基础设施）+ 六个场景文件 + 注册入口。
@@ -58,9 +59,15 @@ lifecycle_test = executable('lifecycle_test',
   include_directories : test_inc,
   link_with : core)
 
+invariants_test = executable('invariants_test',
+  'tests/lifecycle/test_invariants.c',
+  link_with : core,
+  include_directories : [inc, test_inc])
+
 compat_test = executable('compat_test',
   'tests/compat_test.c',
   include_directories : inc)
 
 test('lifecycle', lifecycle_test)
+test('invariants', invariants_test)
 test('compat', compat_test)

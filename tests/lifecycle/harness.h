@@ -42,8 +42,12 @@ static inline keel_input evg(keel_event e, unsigned g)
     return i;
 }
 
-/* 唯一推进入口：分发一次事件，记一行快照，返回 outcome。 */
+/* 唯一推进入口：分发一次事件，记一行快照，检查一次不变量，返回 outcome。
+ * 场景里禁止直接调 keel_dispatch()：绕过 step() 就绕过了不变量检查。 */
 keel_outcome step(keel_unit *u, keel_input in);
+
+/* 初始化一个单元，并检查初始帧的不变量。 */
+keel_unit fresh(void);
 
 void scenario_begin(const char *name, unsigned no);
 void scenario_end(void);

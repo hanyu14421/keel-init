@@ -5,6 +5,8 @@
  * 用 NOLINT 局部豁免，而不是在 CI 里关掉整条检查。 */
 #include "harness.h"
 
+#include "keel_invariants.h"
+
 #include <stdlib.h>
 
 int fails;
@@ -17,6 +19,29 @@ static const char *sc_name;
 static unsigned sc_no;
 
 static void out_i(int v) { fprintf(trace, " %d", v); }
+
+/* 不变量闸门：违反就报「场景名 + 事件序号 + 具体编号」，并且只报告、不修复。 */
+static void inv_gate(const keel_unit *u, unsigned at_step)
+{
+    unsigned m = keel_check_invariants(u);
+    if (!m)
+        return;
+    printf("INVARIANT %s step %u ->", sc_name ? sc_name : "(no scenario)", at_step);
+    for (unsigned bit = 1u; bit <= (1u << 13); bit <<= 1) {
+        if (m & bit)
+            printf(" | %s", keel_inv_str(bit));
+    }
+    printf("\n");
+    fails++;
+}
+
+keel_unit fresh(void)
+{
+    keel_unit u;
+    keel_unit_init(&u);
+    inv_gate(&u, 0);
+    return u;
+}
 
 void scenario_begin(const char *name, unsigned no)
 {
@@ -38,6 +63,7 @@ keel_outcome step(keel_unit *u, keel_input in)
 {
     keel_outcome o = keel_dispatch(u, in);
     step_no++;
+    inv_gate(u, step_no);
     if (trace) {
         fprintf(trace, "%u %u ev%u gen%u pay%d ->",
                 sc_no, step_no, (unsigned)in.ev, in.gen, in.payload);

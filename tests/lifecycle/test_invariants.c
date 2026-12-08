@@ -74,6 +74,21 @@ static bool same(const snap *a, const snap *b)
            a->budget_ok == b->budget_ok;
 }
 
+/* 越界枚举只能靠"运行期才知道的值"来造：写成常量字面量会被
+ * clang-analyzer 的 EnumCastOutOfRange 直接判死，而这里要的正是越界本身。
+ * volatile 只为让分析器无法折叠出常量。 */
+static keel_state bad_state(int v)
+{
+    volatile int x = v;
+    return (keel_state)x;
+}
+
+static keel_sub bad_sub(int v)
+{
+    volatile int x = v;
+    return (keel_sub)x;
+}
+
 static keel_unit init_unit(void)
 {
     keel_unit u;
@@ -125,7 +140,8 @@ static void t_diag_names(void)
     for (unsigned i = 0; i < 14u; i++) {
         const char *s = keel_inv_str(1u << i);
         CHECK(s != NULL);
-        CHECK(s[0] == 'I');            /* 每条都以编号开头 */
+        if (s != NULL)
+            CHECK(s[0] == 'I');        /* 每条都以编号开头 */
     }
     CHECK(keel_inv_str(1u << 20) != NULL); /* 未知位不返回空指针 */
 }
@@ -139,14 +155,14 @@ static void t_single_violations(void)
 
     /* I1：状态值越界 */
     u = init_unit();
-    u.st = (keel_state)7;
+    u.st = bad_state(7);
     m = keel_check_invariants(&u);
     CHECK(m == KEEL_INV_STATE);
 
     /* I2：子阶段越界 */
     u = init_unit();
     u.st = KEEL_FAILED;
-    u.sub = (keel_sub)9;
+    u.sub = bad_sub(9);
     u.proc_exists = true; u.group_empty = false; u.action_inflight = true;
     m = keel_check_invariants(&u);
     CHECK(m == KEEL_INV_SUB);

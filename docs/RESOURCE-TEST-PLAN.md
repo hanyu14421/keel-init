@@ -33,7 +33,7 @@
   （每创建一个后代报一次）、`DONE <kind> <value>\n`。
 - fd 4：命令管道（测试 → 子进程）。行命令：`spawn <n>`、`close-fd <n>`、`quit`。
 - fd 5：exec 状态管道（`exec-fail` 与正常 exec 共用）。**写端在子进程侧设 CLOEXEC**：
-  父进程读到 EOF 且无数据 = exec **成功**；读到 `EXECFAIL <errno>\n` = exec **失败**，
+  父进程读到 EOF（写端已关/已 exec 成功）= exec **成功**；读到 `EXECFAIL <errno>\n` = exec **失败**，
   子进程随即 `_exit(127)`。这是区分 exec 成败的唯一依据，**不许用退出码猜**。
 - 退出码：`0` 正常、`3` 收到并处理了 `SIGTERM`、`127` exec 失败、其他非零按该模式约定。
 - `svcprobe` 自己不 sleep 轮询、不主动退出（除模式规定），所有等待都是阻塞读 fd 4。
@@ -92,11 +92,11 @@
 失败的样子：靠退出码 127 推断 exec 失败；落 `FAILED(TERMINATING)` 却没有可等的资源；
 fd 5 读到 EOF 却判 exec 成功（说明 CLOEXEC 没生效）。
 
-**RT-04 `sleep` + 整组 `SIGTERM`**
+**RT-04 `sleep` + `SIGTERM`**（R1-B 只做单 PID；整组形式留 R1-C 重做）
 预期：`kill(-pgid, TERM)` → 信号 15 收尸 → 组检测空 → settled。
 失败的样子：打单个 PID（后代漏掉）；`EINTR` 当失败；`kill()` 一返回就置"在途动作"（违反 §5.2）。
 
-**RT-05 `ignore-term` + 期限后 `SIGKILL`**
+**RT-05 `ignore-term` + 期限后 `SIGKILL`**（同上，R1-B 单 PID）
 预期：TERM 不退出 → 到期 `kill(-pgid, KILL)` → 信号 9 收尸 → settled；期间不得提前宣称已停。
 失败的样子：TERM 后就判 settled；KILL 打单个 PID。
 

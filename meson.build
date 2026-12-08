@@ -76,7 +76,17 @@ compat_test = executable('compat_test',
   'tests/compat_test.c',
   include_directories : inc)
 
+# R1-B：真实单进程生命周期。svcprobe 是测试替身（只做进程与管道），判定在 real_test。
+# 边界见 docs/RESOURCE-MODEL.md §7.1：不测进程组整树排空、不接状态机。
+svcprobe = executable('svcprobe', 'tests/helpers/svcprobe.c', include_directories : inc)
+
+real_test = executable('real_test',
+  'tests/real/real_test.c',
+  include_directories : inc)
+
 test('lifecycle', lifecycle_test)
 test('invariants', invariants_test)
 test('compat', compat_test)
 test('prop', prop_test)
+# fork/exec 场景给足截止时间：默认 5s，CI 上由 KEEL_DEADLINE_MS 可再放宽。
+test('real', real_test, args : [svcprobe], timeout : 60)

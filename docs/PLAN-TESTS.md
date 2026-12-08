@@ -368,3 +368,41 @@ S4 的产出要被如实读成两句话，不能混成一句：
 
 **提交卫生**：`13828f8` 误把仓库根目录的 `keel_lifecycle.c.gcov` 入库（手动跑 gcov 留下的产物），
 已 `git rm --cached` 删除，并在 `.gitignore` 增加 `*.gcov`。覆盖率脚本本身也只在 `build-cov` 里写 `.gcov` 且跑完即删。
+
+## 14. R1-B 执行记录（真实单进程生命周期）
+
+**范围**：只做单进程。`fork` / `exec` 握手 / `waitpid` / `EINTR` / `ECHILD` / `TERM` / `KILL` /
+单进程收尸。**不测进程组整树排空、不接状态机、不改 `is_settled()` 语义**（`docs/RESOURCE-MODEL.md` §7.1）。
+`src/` 一行未改，`keel_unit` 没加字段。
+
+**两个新可执行**
+
+- `tests/helpers/svcprobe.c`（`build/svcprobe`）：测试替身，只做进程与管道。
+  模式 `ok` / `exit-code <n>` / `sleep` / `ignore-term` / `exec-fail`。
+  通道 fd 3 通知（`READY <pid>`）、fd 4 命令、fd 5 exec 报告。
+- `tests/real/real_test.c`（`build/real_test`）：`meson test` 里叫 `real`，
+  参数是 `svcprobe` 的路径，截止时间由 `KEEL_DEADLINE_MS` 给（默认 5000ms）。
+
+**exec 成败怎么判**（R1-B 唯一的新握手）
+
+- 普通模式：`svcprobe` 一启动就 `close(fd 5)` → 测试侧读到 EOF，含义是"到这里没有发生 exec 失败"。
+- `exec-fail`：`svcprobe` 先把 fd 5 设 `FD_CLOEXEC`，再 `execv` 一个不存在的路径。
+  exec 成功时内核会关掉 fd 5（读 EOF）；exec 失败时 fd 5 还在，写 `EXECFAIL <errno>` 后 `_exit(127)`。
+  所以**成败只看 fd 5 上是 EOF 还是数据，不看退出码**（RT-03 里专门断言"收尸之前就已判定失败"）。
+
+**已执行**：RT-01 `ok`（含"收尸前 `kill(pid,0)` 仍在、`has_status` 为假"）、RT-02 `exit-code 7`
+（退出码落 8..15 位、低 7 位为 0）、RT-03 `exec-fail`（`EXECFAIL` 且 `errno == ENOENT`、退出 127）、
+RT-04 `sleep` + 单 PID `SIGTERM`、RT-05 `ignore-term`（TERM 后仍有进程、再 `SIGKILL` 收尸 9）、
+RT-06 `ECHILD` 三分（① 自己收过 → `EXPECTED_NO_CHILD`；② 被 `SIGCHLD` 处理里的另一个收尸人抢走 →
+`ACCOUNTING_ERROR`；③ 收一个从未登记的 PID → `OWNERSHIP_ERROR`）。
+
+**没执行（也故意不做）**
+
+- RT-04 / RT-05 的**整组**形式（`kill(-pgid, …)`）留 R1-C：R1-B 的许可边界不含进程组方案。
+- `spawn` / `parent-exit` / `escape-group` / `hold-fd` / `fd-count` 五种模式尚未实现：
+  它们分别属 R1-C（组与残留）和 R1-D（fd 契约、R19 缺口），提前实现等于提前扩范围。
+- RT-16 / RT-17 只写了判据，没落地（要等 R1-D 的字段裁定）。
+
+**口径**：这 65 项断言只说明"单进程的创建、退出证据、信号终止、重复收尸分类在跑过的路径上没出问题"。
+它**不证明**进程组已排空、不证明资源所有权判断正确、不证明 `is_settled()` 的语义成立；
+`is_settled()` 至今仍不是"进程树已清空"的充分证明。

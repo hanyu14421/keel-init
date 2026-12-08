@@ -3,8 +3,8 @@
 set -e
 limit=700
 status=0
-# 显式列到二级目录：tests/ 已拆成 tests/lifecycle/，非递归的 tests/*.c 会漏掉它们。
-for f in src/*.c src/*.h tests/*.c tests/lifecycle/*.c tests/lifecycle/*.h scripts/*.sh scripts/*.py meson.build; do
+# 显式列到二级目录：tests/ 已拆成 tests/lifecycle/、tests/helpers/、tests/real/，非递归的 tests/*.c 会漏掉它们。
+for f in src/*.c src/*.h tests/*.c tests/lifecycle/*.c tests/lifecycle/*.h tests/helpers/*.c tests/real/*.c scripts/*.sh scripts/*.py meson.build; do
     [ -f "$f" ] || continue
     n=$(wc -l < "$f")
     if [ "$n" -gt "$limit" ]; then

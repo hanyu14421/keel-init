@@ -16,8 +16,17 @@ static int fails;
         }                                                                    \
     } while (0)
 
-static keel_input ev(keel_event e) { keel_input i = { e, 0 }; return i; }
-static keel_input evg(keel_event e, unsigned g) { keel_input i = { e, g }; return i; }
+static keel_input ev(keel_event e) { keel_input i = { e, 0, 0 }; return i; }
+static keel_input evp(keel_event e, int payload)
+{
+    keel_input i = { e, 0, payload };
+    return i;
+}
+static keel_input evg(keel_event e, unsigned g)
+{
+    keel_input i = { e, g, 0 };
+    return i;
+}
 
 /* 1. STARTING + stop 被拒 + 启动失败：cause 是失败事件、不发通知、无 pending_start */
 static void t_starting_stop_declined_then_exec_fail(void)
@@ -372,6 +381,94 @@ static void t_settled_predicate(void)
     CHECK(!is_settled(&u));
 }
 
+
+/* 16. FAILED(SETTLED) + START_REQ：立刻开门（P0） */
+static void t_failed_settled_start(void)
+{
+    keel_unit u; keel_unit_init(&u);
+    keel_outcome o;
+
+    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
+    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
+    keel_dispatch(&u, ev(KEEL_EV_READY));
+    keel_dispatch(&u, ev(KEEL_EV_PROC_EXIT_FAIL));
+    keel_dispatch(&u, ev(KEEL_EV_PROCS_GONE));
+    CHECK(u.sub == KEEL_SETTLED);
+
+    unsigned gen_before = u.attempt_gen;
+    o = keel_dispatch(&u, ev(KEEL_EV_START_REQ));
+    CHECK(o.start_now);
+    CHECK(u.st == KEEL_STARTING);
+    CHECK(u.attempt_gen == gen_before + 1);
+    CHECK(!u.pending_start);
+}
+
+/* 17. STOPPING + 超时 + 扫描发现干净：必须与 PROCS_GONE 同落点（P1） */
+static void t_stopping_timeout_scan(void)
+{
+    keel_unit u; keel_unit_init(&u);
+    keel_outcome o;
+
+    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
+    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
+    keel_dispatch(&u, ev(KEEL_EV_READY));
+    keel_dispatch(&u, ev(KEEL_EV_STOP_REQ));
+    keel_dispatch(&u, ev(KEEL_EV_CLEANUP_TIMEOUT));
+    CHECK(u.stop_timed_out);
+
+    /* 资源事实由扫描看到：进程没了、组空了、无在途动作 */
+    u.proc_exists = false;
+    u.group_empty = true;
+    u.action_inflight = false;
+    o = keel_dispatch(&u, ev(KEEL_EV_SCAN));
+    CHECK(o.changed);
+    CHECK(u.st == KEEL_FAILED);
+    CHECK(u.sub == KEEL_SETTLED);
+    CHECK(u.cause == KEEL_CAUSE_USER_STOP);
+    CHECK(u.clear == KEEL_CLEAR_TIMEOUT);
+}
+
+/* 18. STOPPING 期间非零/信号退出：退出证据必须落全（P1） */
+static void t_stopping_exit_evidence(void)
+{
+    keel_unit a; keel_unit_init(&a);
+    keel_dispatch(&a, ev(KEEL_EV_START_REQ));
+    keel_dispatch(&a, ev(KEEL_EV_PROC_CREATED));
+    keel_dispatch(&a, ev(KEEL_EV_READY));
+    keel_dispatch(&a, ev(KEEL_EV_STOP_REQ));
+    keel_dispatch(&a, evp(KEEL_EV_PROC_EXIT_FAIL, 3));
+    CHECK(a.has_exit_status);
+    CHECK(a.exit_status == (3 << 8));
+
+    keel_unit b; keel_unit_init(&b);
+    keel_dispatch(&b, ev(KEEL_EV_START_REQ));
+    keel_dispatch(&b, ev(KEEL_EV_PROC_CREATED));
+    keel_dispatch(&b, ev(KEEL_EV_READY));
+    keel_dispatch(&b, ev(KEEL_EV_STOP_REQ));
+    keel_dispatch(&b, evp(KEEL_EV_PROC_EXIT_SIG, 9));
+    CHECK(b.has_exit_status);
+    CHECK(b.exit_status == 9);
+    CHECK(b.cause == KEEL_CAUSE_USER_STOP); /* 证据改了，cause 没改 */
+}
+
+/* 19. 决算标志必须绑定 attempt_gen（P1） */
+static void t_decide_binds_generation(void)
+{
+    keel_unit u; keel_unit_init(&u);
+
+    keel_dispatch(&u, ev(KEEL_EV_START_REQ));
+    keel_dispatch(&u, ev(KEEL_EV_PROC_CREATED));
+    keel_dispatch(&u, ev(KEEL_EV_READY));
+    keel_dispatch(&u, ev(KEEL_EV_PROC_EXIT_FAIL));
+    keel_dispatch(&u, ev(KEEL_EV_PROCS_GONE));
+    CHECK(u.decided_at_gen == u.attempt_gen);
+    unsigned settled_gen = u.attempt_gen;
+
+    keel_dispatch(&u, ev(KEEL_EV_START_REQ)); /* 开门，新一轮 */
+    CHECK(u.attempt_gen == settled_gen + 1);
+    CHECK(u.decided_at_gen != u.attempt_gen); /* 旧代际的决算不能覆盖新一轮 */
+}
+
 int main(void)
 {
     t_starting_stop_declined_then_exec_fail();
@@ -389,11 +486,15 @@ int main(void)
     t_no_auto_restart_after_start_failure();
     t_start_timeout_both();
     t_settled_predicate();
+    t_failed_settled_start();
+    t_stopping_timeout_scan();
+    t_stopping_exit_evidence();
+    t_decide_binds_generation();
 
     if (fails) {
         printf("lifecycle: %d check(s) failed\n", fails);
         return 1;
     }
-    printf("lifecycle: all checks passed (15 scenarios)\n");
+    printf("lifecycle: all checks passed (19 scenarios)\n");
     return 0;
 }

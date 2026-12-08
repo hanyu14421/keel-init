@@ -90,10 +90,13 @@ typedef enum {
     KEEL_EV_SCAN             /* 周期性资源扫描 / 清理完成回调 */
 } keel_event;
 
-/* 一个事件。gen 为发送方自称的代际；0 表示"无代际"（内部定时器之类）。 */
+/* 一个事件。gen 为发送方自称的代际；0 表示"无代际"（内部定时器之类）。
+ * payload 是事件自带的整数事实：退出码、信号号、errno 等。
+ * 退出证据必须靠它落进 last_exit_status，不许由状态机猜。 */
 typedef struct {
     keel_event ev;
     unsigned gen;
+    int payload;
 } keel_input;
 
 typedef struct {
@@ -101,17 +104,14 @@ typedef struct {
     keel_sub sub;
     keel_phase phase;
 
-    unsigned round_seq;    /* 每开一轮 +1，只做轮次身份，不影响 attempt_gen */
-    unsigned decided_round;/* 一次性决算标志已落定在哪一轮；0 = 未决算 */
-    bool decided;
 
     keel_cause cause;
     bool cause_locked;      /* cause 写一次即锁，唯一解锁点是 reset */
     keel_clear clear;
 
-    unsigned attempt_gen;   /* 只在进程真的创建出来时 +1 */
-    unsigned decided_at_gen;/* 一次性决算标志：绑定轮次身份，不是裸布尔 */
-    unsigned notified_gen;  /* 本轮已发通知的代际；0 = 未发 */
+    unsigned attempt_gen;   /* 进入 WAIT_DEPS / WAIT_RESTART 时 +1；轮次身份就是它 */
+    unsigned decided_at_gen;/* 一次性决算标志：等于 attempt_gen 表示本轮已决算；0 = 从未 */
+    unsigned notified_gen;  /* 已发通知的代际（= attempt_gen）；0 = 本轮未发 */
     keel_notify notify_code;
 
     bool satisfied;         /* 当前可用性：只有 RUNNING 为 true */
@@ -130,8 +130,6 @@ typedef struct {
     bool has_exit_status;
     int exit_status;
 
-    unsigned notified_round;/* 已发通知所在轮次；0 = 本轮未发 */
-    bool notified;
     bool stop_timed_out;    /* 过程组事实，落点要读 */
     unsigned refs;          /* 引用计数：是否还有别人要它跑 */
     bool restart_allowed;   /* 重启策略 */

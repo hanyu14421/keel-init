@@ -14,15 +14,21 @@ fi
 echo "C standard: $std"
 
 rm -rf build
+setup_log=$(mktemp)
+# setup 阶段也进同一份日志：只统计编译输出会漏掉 setup 阶段的告警。
+# 日志固定落在 build/strict.log —— CI 的 artifact 按这个路径收证据。
 if [ "${STATIC:-0}" = "1" ]; then
-    meson setup build -Dc_std=$std -Dstatic_link=true > /dev/null
+    meson setup build -Dc_std=$std -Dstatic_link=true > "$setup_log" 2>&1
 else
-    meson setup build -Dc_std=$std > /dev/null
+    meson setup build -Dc_std=$std > "$setup_log" 2>&1
 fi
+cat "$setup_log"
 meson compile -C build > build/strict.log 2>&1 || { cat build/strict.log; exit 1; }
+cat "$setup_log" >> build/strict.log
+rm -f "$setup_log"
 
 n=$(grep -c "warning:" build/strict.log || true)
-echo "warnings: $n"
+echo "warnings: $n (setup + build)"
 [ "$n" = "0" ] || exit 1
 
 if [ "${STATIC:-0}" = "1" ]; then

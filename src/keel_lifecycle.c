@@ -133,10 +133,9 @@ static void close_satisfied(keel_unit *u, keel_outcome *out)
     if (!u->satisfied)
         return;
     u->satisfied = false;
-    if (u->notified || u->notified_round == u->round_seq)
+    if (u->notified_gen == u->attempt_gen && u->notified_gen != 0)
         return;
-    u->notified = true;
-    u->notified_round = u->round_seq;
+    u->notified_gen = u->attempt_gen;
     u->notify_code = notify_for(u->cause);
     out->notify = u->notify_code;
 }
@@ -144,10 +143,9 @@ static void close_satisfied(keel_unit *u, keel_outcome *out)
 /* 开新一轮：round_seq++，清本轮的一次性状态；attempt_gen 由调用点决定是否 +1 */
 static void open_round(keel_unit *u)
 {
-    u->round_seq++;
-    u->decided = false;
-    u->notified = false;
-    u->notified_round = 0;
+    /* 轮次身份 = attempt_gen：进 WAIT_DEPS / WAIT_RESTART 时递增过，
+     * 所以这里只清"本轮已发通知"的记录，不复位任何轮次编号。 */
+    u->notified_gen = 0;
     u->notify_code = KEEL_NOTIFY_NONE;
     u->clear = KEEL_CLEAR_NONE;
     u->stop_timed_out = false;
@@ -158,18 +156,19 @@ static void open_round(keel_unit *u)
 /* 决算：本轮只做一次，且与子阶段跃迁在同一提交点。返回是否这次做的 */
 static bool commit_decision(keel_unit *u)
 {
-    if (u->decided && u->decided_round == u->round_seq)
-        return false;
-    u->decided = true;
-    u->decided_round = u->round_seq;
+    if (u->decided_at_gen == u->attempt_gen && u->decided_at_gen != 0)
+        return false; /* 本轮已决算，后到者直接返回 */
+    u->decided_at_gen = u->attempt_gen;
     return true;
 }
 
 /* 收敛到 SETTLED —— 子阶段 + 决算标志一起改，再执行一次决算动作 */
 static void settle_and_decide(keel_unit *u, keel_outcome *out)
 {
-    if (u->st != KEEL_FAILED || u->sub != KEEL_TERMINATING)
+    if (u->st != KEEL_FAILED)
         return;
+    if (u->sub == KEEL_SETTLED)
+        return; /* 已收敛：幂等 */
     if (!is_settled(u))
         return;
     u->sub = KEEL_SETTLED;
@@ -338,7 +337,9 @@ static void do_starting(keel_unit *u, keel_input in, keel_outcome *out)
         else if (in.ev == KEEL_EV_PROC_EXIT_SIG)
             c = KEEL_CAUSE_SIGNAL;
         u->has_exit_status = true;
-        u->exit_status = (in.ev == KEEL_EV_PROC_EXIT_OK) ? 0 : -1;
+        u->exit_status = (in.ev == KEEL_EV_PROC_EXIT_SIG)
+                             ? (in.payload & 0x7f)
+                             : (in.payload & 0xff) << 8;
         u->phase = KEEL_PHASE_NONE;
         enter_failed(u, out, c, KEEL_CLEAR_NONE);
         break;
@@ -386,7 +387,9 @@ static void do_running(keel_unit *u, keel_input in, keel_outcome *out)
         else if (in.ev == KEEL_EV_PROC_EXIT_SIG)
             c = KEEL_CAUSE_SIGNAL;
         u->has_exit_status = true;
-        u->exit_status = (in.ev == KEEL_EV_PROC_EXIT_OK) ? 0 : -1;
+        u->exit_status = (in.ev == KEEL_EV_PROC_EXIT_SIG)
+                             ? (in.payload & 0x7f)
+                             : (in.payload & 0xff) << 8;
         u->proc_exists = false;
         u->action_inflight = true; /* 还在等组内成员与收尸 */
         enter_failed(u, out, c, KEEL_CLEAR_NONE);
@@ -398,6 +401,23 @@ static void do_running(keel_unit *u, keel_input in, keel_outcome *out)
 }
 
 /* ---------- STOPPING ---------- */
+
+/* STOPPING 的落点判决：PROCS_GONE 与资源扫描必须走同一个函数。
+ * 发现来源不同，不许导致不同落点（回调/扫描都是"看到资源事实"的入口）。 */
+static void landing_stopping(keel_unit *u, keel_outcome *out)
+{
+    if (!is_settled(u))
+        return; /* 还没干净，等下一次 */
+    if (u->stop_timed_out) {
+        /* 注 E 第 1 步：超时定案。cause 不改写，只推 clear_result */
+        enter_failed(u, out, u->cause, KEEL_CLEAR_TIMEOUT);
+        return;
+    }
+    u->clear = KEEL_CLEAR_OK;
+    u->st = KEEL_STOPPED;
+    u->phase = KEEL_PHASE_NONE;
+    out->changed = true;
+}
 
 static void do_stopping(keel_unit *u, keel_input in, keel_outcome *out)
 {
@@ -415,28 +435,21 @@ static void do_stopping(keel_unit *u, keel_input in, keel_outcome *out)
     case KEEL_EV_PROC_EXIT_OK:
     case KEEL_EV_PROC_EXIT_FAIL:
     case KEEL_EV_PROC_EXIT_SIG:
-        /* 注 C：清理阶段的退出只是中间事实，不进 FAILED、不改 cause */
+        /* 注 C：清理阶段的退出只是中间事实，不进 FAILED、不改 cause。
+         * 但退出证据必须落全：正常/非零/信号三种都要写 wait 状态。 */
         u->proc_exists = false;
         u->has_exit_status = true;
-        if (in.ev == KEEL_EV_PROC_EXIT_OK)
-            u->exit_status = 0;
+        u->exit_status = (in.ev == KEEL_EV_PROC_EXIT_SIG)
+                             ? (in.payload & 0x7f)        /* 信号号在低 7 位 */
+                             : (in.payload & 0xff) << 8;  /* 退出码在 8..15 位 */
         out->changed = true;
         break;
     case KEEL_EV_PROCS_GONE:
         u->proc_exists = false;
         u->group_empty = true;
         u->action_inflight = false;
-        if (!is_settled(u))
-            break;
-        if (u->stop_timed_out) {
-            /* 注 E 第 1 步：超时定案 */
-            enter_failed(u, out, u->cause, KEEL_CLEAR_TIMEOUT);
-            break;
-        }
-        u->clear = KEEL_CLEAR_OK;
-        u->st = KEEL_STOPPED;
-        u->phase = KEEL_PHASE_NONE;
         out->changed = true;
+        landing_stopping(u, out);
         break;
     case KEEL_EV_CLEANUP_TIMEOUT:
         /* 只记事实，不做状态转换（原文：继续等 PROCS_GONE） */
@@ -450,12 +463,7 @@ static void do_stopping(keel_unit *u, keel_input in, keel_outcome *out)
         enter_failed(u, out, u->cause, KEEL_CLEAR_FAILED);
         break;
     case KEEL_EV_SCAN:
-        if (is_settled(u) && !u->stop_timed_out) {
-            u->clear = KEEL_CLEAR_OK;
-            u->st = KEEL_STOPPED;
-            u->phase = KEEL_PHASE_NONE;
-            out->changed = true;
-        }
+        landing_stopping(u, out); /* 与 PROCS_GONE 同一判决，不看发现来源 */
         break;
     default:
         break;
@@ -468,9 +476,20 @@ static void do_failed(keel_unit *u, keel_input in, keel_outcome *out)
 {
     switch (in.ev) {
     case KEEL_EV_START_REQ:
-        /* 受理并排队；不改本轮清理目标 */
-        u->pending_start = true;
         u->refs++;
+        if (u->sub == KEEL_SETTLED && is_settled(u)) {
+            /* 已收干净：立刻开门。门槛已经满足，兑现不需要再等扫描。 */
+            u->pending_start = false;
+            open_round(u);
+            u->attempt_gen++;
+            u->st = KEEL_STARTING;
+            u->phase = KEEL_PHASE_WAIT_DEPS;
+            out->start_now = true;
+            out->changed = true;
+            break;
+        }
+        /* 还在收尾：只排队，不改本轮清理目标 */
+        u->pending_start = true;
         out->changed = true;
         break;
     case KEEL_EV_STOP_REQ:
@@ -507,8 +526,7 @@ static void do_failed(keel_unit *u, keel_input in, keel_outcome *out)
         u->cause_locked = true;
         u->clear = KEEL_CLEAR_OK;
         u->phase = KEEL_PHASE_NONE;
-        u->notified = false;
-        u->notified_round = 0;
+        u->notified_gen = 0;
         out->changed = true;
         /* reset 之后在同一提交内兑现排队请求，仍走门槛 */
         if (u->pending_start) {

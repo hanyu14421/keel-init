@@ -28,7 +28,7 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 
 所以 `PROCS_GONE` 是**语义事件**，cgroup 只是它的一种实现来源。没有 cgroup 的环境（容器内、精简系统）照样能落终态，绝不允许出现"没 cgroup 就永远停不下来"。
 
-`R` = 拒绝状态转换，**零副作用**（不改 state / reason / 时间 / 证据），只记一条拒绝审计（含来源、`attempt_gen`、拒绝原因）。
+`R` = 拒绝状态转换，**不得产生状态、引用、生命周期或退出证据副作用**（不改 state / reason / 时间 / 退出证据）；只记一条拒绝审计（含来源、`attempt_gen`、拒绝原因）。
 
 ## 3. 矩阵
 
@@ -55,32 +55,33 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 
 ## 4. 注解（每个注都是一条契约）
 
-**注 A：`STARTING` 期间进程退出**（启动中半路死掉）。有重启余量 → `phase=WAIT_RESTART`，主状态仍 `STARTING`；耗尽 → 无残留进程则直接 `FAILED(RESTART_EXHAUSTED)`，有残留则 `STOPPING` 后落 `FAILED`。`last_exit_status` 照 4.8 更新。
+**注 A：`STARTING` 期间进程退出**（启动中半路死掉）。只要本轮曾创建过被跟踪进程，进程退出都先进入 `STOPPING`，等待 `PROCS_GONE`；不得仅凭主进程退出就直接进入 `WAIT_RESTART` 或 `FAILED`。`PROCS_GONE` 后，有重启余量则进入 `STARTING(WAIT_RESTART)`；耗尽则落 `FAILED(RESTART_EXHAUSTED)`。只有 exec 从未成功、从未创建任何进程的 `EXEC_FAILED`，才允许按 `STATE.md` 4.1 直接从 `STARTING` 进入 `FAILED`。真实退出状态按 4.8 记录。
 
-**注 B：`RUNNING` 期间进程退出**。`process` 型正常退出 0 且非长驻 → 有重启余量则 `STARTING(WAIT_RESTART)`，否则 `STOPPED(EXIT_SUCCESS)`；异常退出 → 有重启余量则 `STARTING(WAIT_RESTART)`，耗尽则 `STOPPING` 后 `FAILED(RESTART_EXHAUSTED)`。`oneshot` 成功退出 → 一律 `STOPPED(EXIT_SUCCESS)`（`remain-after-exit` 只影响 `satisfied`，不影响状态落点）。**`RUNNING → STARTING` 是允许的转换**，这是重启循环的正常形状。
+**注 B：`RUNNING` 期间进程退出**。所有真实进程退出（正常、非零或信号）都先进入 `STOPPING`，等待单元名下全部进程消失并收到 `PROCS_GONE`；不得由主进程退出直接跳到 `STARTING` 或 `STOPPED`。`PROCS_GONE` 后再按类型与退出结果决定落点：`process` 型正常退出 0 且非长驻 → 有重启余量则 `STARTING(WAIT_RESTART)`，否则 `STOPPED(EXIT_SUCCESS)`；异常退出 → 有重启余量则 `STARTING(WAIT_RESTART)`，耗尽则 `FAILED(RESTART_EXHAUSTED)`；`oneshot` 成功退出 → `STOPPED(EXIT_SUCCESS)`（`remain-after-exit` 只影响 `satisfied`，不影响状态落点）。重启延时期间保持 `STARTING(WAIT_RESTART)`。这里的 `STOPPING` 是清理/确认进程集合归空阶段，不要求管理器对已经退出的主进程再次发送信号。
 
 **注 C：`STOPPING` 期间进程退出**。这只是停止过程中的中间事实，不产生终态；终态仍由 `PROCS_GONE`（注 E）判定。
 
 **注 D：`FAILED` 收到 `START_REQ` 的来源区分**。manual / dependency / socket / internal 一律允许；timer 默认 R，除非 `timer-restart-failed = true`。多个不同来源同时到达（同一轮内）：**第一条触发转换，其余只加引用**，每条来源都进审计。
 
-**注 E：`PROCS_GONE` 是 `STOPPING` 的唯一出口，且优先级必须定死**。四件事按顺序判，前一件成立就**不再看后一件**：
+**注 E：`PROCS_GONE` 是 `STOPPING` 的唯一出口，且优先级必须定死**。`pending_start` 是 STOPPING 期间收到的新启动意图记录，不是额外引用；对应来源的引用已在 `START_REQ` 接收时按第 1 节入账。四件事按顺序判，前一件成立就**不再看后一件**：
 
 1. **`stop_timed_out == true`** → `FAILED(STOP_TIMEOUT)`，清除 `quarantined`；并且**`pending_start` 当场作废**——把它连同来源、时间写进 `pending_start_dropped` 并记一条审计，`keel-ctl` 明确提示"启动请求因停止超时被丢弃，如需运行请重新发起"。**超时优先于一切**：旧实例连清理都失败了，绝不允许在它还没消失时起新实例；但请求也**不许无声消失**，必须留下痕迹。
-2. **`pending_start` 存在** → `STARTING`（`attempt_gen++`，`reason` 保留本次停止成因，因为它是历史）。此时**不看重启策略**——已经有外部请求要它跑。
-3. **无 `pending_start`，但重启策略判定要重启** → `STARTING(WAIT_RESTART)`（`attempt_gen++`）。
+2. **`pending_start` 存在** → `STARTING`（进入新的 `WAIT_DEPS` 启动尝试，`attempt_gen++`，`reason` 保留本次停止成因，因为它是历史）。对应引用已经在请求到达时入账，处理 `pending_start` 时不得重复增加。外部启动意图优先于自动重启策略。
+3. **无 `pending_start`，但重启策略判定要重启** → `STARTING(WAIT_RESTART)`（进入退避等待；此时不递增 `attempt_gen`，延时结束重新开始启动准备时才递增）。
 4. **都不成立** → 按本次停止成因落 `STOPPED` 或 `FAILED`。
 
-**`pending_start` 与重启策略不会同时有意义**，前提互斥：前者要求"refs 归零后又被新请求拉起"，后者要求"refs 归零且没人要它"。实现上必须断言——同时为真是引用记账错了。
+`pending_start` 与重启策略可以同时满足：前者表示 STOPPING 期间已有新的外部需求，后者表示本轮退出符合自动重启策略。两者同时成立时只启动一轮，优先按 `pending_start` 立即进入启动准备，不再额外安排退避；引用只记一次。不得以断言两者互斥代替上述优先级规则。
 
 **注 F：`quarantined` 状况下的 `RESET`**。`reset --force` 只清 `MANUAL` 引用、重启计数、`last_failure`，**状态保持 `STOPPING (quarantined)` 不变**，审计记录"已清账，但仍处于隔离，需人工处理残留"。这是**部分生效**，不是"reset 成功"——因为残留进程还在，宣称它已恢复就是撒谎。
 
-**注 H：`STOP_REQ` 在 `STARTING` / `RUNNING` 的处理 = 10.6 的规则表**。一句话概括：
+**注 H：`STOP_REQ` 在 `STARTING` / `RUNNING` 的处理 = `STATE.md` 10.6 的规则表与引用所有权规则**。
 
-- **有 `DEPENDENCY` 引用** → 拒绝转换（"仍被 N 个依赖者需要"），`--force` 才执行；
-- **没有 `DEPENDENCY`** → 撤销该来源允许撤销的引用、置 `stop_override`、进 `STOPPING`（`STARTING` 阶段若进程尚未创建则直接落 `STOPPED(USER_STOP)`，见注 G）；
-- 被 `refuse-manual-stop` 或 `closing` / `quarantined` 拦住的情形按 10.6 表格，一律 R。
+- 普通 `stop` 遇到 `DEPENDENCY` 引用 → 拒绝转换；`--force` 必须先向依赖者传播 `DEPENDENCY_LOST`，由依赖者自己的停止流程释放引用，禁止直接清空 `required_by`。
+- 存在 `INTERNAL` 引用 → 普通 `stop` 与 `stop --force` 均拒绝，报告持有者；必须先解除 target 成员保持或重启接管持有。
+- 没有 `DEPENDENCY` / `INTERNAL` 阻挡时 → 撤销 `MANUAL` 与当前 `ACTIVATION` 来源，置 `stop_override`，进 `STOPPING`（`STARTING` 阶段若进程尚未创建则直接落 `STOPPED(USER_STOP)`，见注 G）。
+- 被 `refuse-manual-stop`、`closing` 或 `quarantined` 拦住的情形按 `STATE.md` 10.6 表格处理。
 
-**判据不是 `sum(refs)`，而是"有没有 `DEPENDENCY`"**——因为 `ACTIVATION` 是可被用户意志否决的，`DEPENDENCY` 不是。
+判据不是简单的 `sum(refs)`：必须同时检查引用类别及其所有者。`ACTIVATION` 可被显式用户停止撤销；`DEPENDENCY` 需要依赖失效传播；`INTERNAL` 只能由其持有者解除。
 
 **注 G：`STARTING` 收到 `STOP_REQ` 且 `desired_state` 确实转为 `STOPPED`**。此时才看有没有进程：`exec` 未成功 → 取消启动，落 `STOPPED(USER_STOP)`，不发任何信号；`exec` 已成功 → 走 `STOPPING`。**反过来，若 `desired_state` 仍为 `STARTED`（还有依赖者或别的引用），一律拒绝转换——启动必须继续。** 这条是上一版漏掉的错：只减 `MANUAL` 引用不管剩余引用，会让"被别的服务依赖、正在启动的服务"因为用户按了一下 stop 就被掐死。
 
@@ -95,7 +96,7 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 | `closing` 时收到内部请求 | **一律 R**。`closing` 期间 refs 只减不增 |
 | socket 激活的常驻服务，用户 `stop` | **能停**：清 `socket_refs`、置 `stop_override`（10.6）。不许被自己的激活引用按住 |
 | 用户 `stop` 之后又来新连接 | `stop_override` 清除，引用重新计入，服务被重新拉起——"停得掉"与"叫得醒"必须同时成立 |
-| 被依赖者仍需要的服务，用户 `stop` | **拒绝**（提示仍被谁需要），`--force` 才执行；这与"激活被否决"是两件不同的事 |
+| 被依赖者仍需要的服务，用户 `stop` | **拒绝**；`--force` 先传播 `DEPENDENCY_LOST`，等待依赖者释放各自引用，不得直接清零 `required_by` |
 | 依赖失效与进程正常退出几乎同时到达 | **退出事件优先**（它是硬事实），由它决定本轮 reason 与重启决策；依赖失效随后**抑制重启**（"不重启"覆盖"重启"），终态只落一次 |
 
 ## 6. 由本矩阵直接导出的强制测试项
@@ -111,7 +112,7 @@ refs 变化  →  desired_state 与当前一致        →  无状态转换，�
 | timer 触发后服务到达 `RUNNING` | **不许**出现"启动完成即被停"的抖动（10.3 的核心断言） |
 | socket 激活的常驻服务 `RUNNING` 时 `stop` | 必须真的停下（10.6），不许因 `socket_refs` 非空而拒绝 |
 | 上述服务停下后再来一次连接 | 重新拉起，且 `stop_override` 已清除 |
-| 停止超时且 `pending_start` 存在 | 落 `FAILED(STOP_TIMEOUT)`，`pending_start_dropped` 有记录、审计可见，请求不许无声消失 |
+| 停止超时且 `pending_start` 存在 | 落 `FAILED(STOP_TIMEOUT)`，`pending_start_dropped` 有记录、审计可见；对应引用按请求所有权规则保留或由请求来源明确撤销，不得无声丢弃或重复入账 |
 | `STARTING` + 别的服务依赖它 + 用户 `stop` | 状态不转换，启动继续走完（注 G 的反向分支） |
 | `STOPPING` 中收到 `START` | `pending_start` 置位，落 `PROCS_GONE` 后自动进 `STARTING`，中间不出现两个实例 |
 | 停止与重启竞争：崩溃重启延时未到时用户 `stop` | 取消重启等待，落 `STOPPED(USER_STOP)`，不产生幽灵重启 |

@@ -6,7 +6,7 @@
 
 - **设计冻结**：`docs/` 五份文档（`STATE.md` / `FAILED.md` / `STATE-MATRIX.md` / `LANDING.md` / `PRINCIPLES.md`），冻结清单见 `docs/FREEZE.md`。
 - **M1 五态核心**：`src/keel_lifecycle.c` + `src/keel_lifecycle.h`。纯状态机：给一个单元和一个事件，算出新状态与副作用标记。**不 fork、不 kill、不碰文件描述符、不接 PID 1**。
-- **测试**：`tests/lifecycle/`，43 个确定性场景（事件由测试喂进去，不 sleep、不看时序），行为基线 `tests/golden/lifecycle-43.trace` 逐字节比对。另有属性测试 `tests/prop/prop_test.c`（固定种子、可重放）与覆盖率报告 `scripts/coverage.sh`；幂等性逐事件定义见 `docs/IDEMPOTENCE.md`。**R1（真实资源生命周期）**：目前只有设计文档 —— `docs/RESOURCE-MODEL.md`（归属、清理契约、五态映射表）与 `docs/RESOURCE-TEST-PLAN.md`（辅助程序设计与场景/失败条件），尚未写任何 `fork`/`kill`/fd 代码。
+- **测试**：`tests/lifecycle/`，43 个确定性场景（事件由测试喂进去，不 sleep、不看时序），行为基线 `tests/golden/lifecycle-43.trace` 逐字节比对。另有属性测试 `tests/prop/prop_test.c`（固定种子、可重放）与覆盖率报告 `scripts/coverage.sh`；幂等性逐事件定义见 `docs/IDEMPOTENCE.md`。**R1（真实资源生命周期）**：目前只有设计文档 —— `docs/RESOURCE-MODEL.md`（归属、清理契约、fd 与在途动作、五态映射表）与 `docs/RESOURCE-TEST-PLAN.md`（辅助程序设计与场景/失败条件），第二轮修订待复审，尚未写任何 `fork`/`kill`/fd 代码。文档写明 Keel 目前**不能证明进程组已排空**，只能做存在性检测；cgroup v2 / pidfd / subreaper 仅列为候选，未选定。
 
 **口径**：这些产出只证明“已写下的约束在已跑过的路径上没被违反”，不等于状态机已充分验证——覆盖率仍有未覆盖空间，随机流只覆盖进程内状态机，真实资源生命周期（进程组/信号/cgroup 排空）不在其覆盖范围。
 - **不变量检查器**：`src/keel_invariants.c`，14 条生命周期约束，接在 `fresh()` 与每一次 `step()` 上；自测独立可执行 `invariants_test`。

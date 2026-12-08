@@ -94,6 +94,7 @@ jobs:
                     python3 python3-venv ca-certificates
                   python3 -m venv /opt/meson-venv
                   /opt/meson-venv/bin/pip install "meson>=1.4"
+                  export PATH="/opt/meson-venv/bin:$PATH"
                   ;;
                 alpine)
                   apk update

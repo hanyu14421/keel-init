@@ -15,6 +15,7 @@ PID 1 与服务管理能力**一起做**，不排成“先做进程管理器、�
 - **不变量检查器**：`src/keel_invariants.c`，14 条生命周期约束，接在 `fresh()` 与每一次 `step()` 上；自测独立可执行 `invariants_test`。
 - **覆盖台账**：`docs/TEST-MATRIX.md`（138 格，一行一格），由 `scripts/matrix_ledger.py` 从矩阵与场景标注生成，CI 校验是否同步。
 - **人工接管**：只有约束、没有实现，见 `docs/TAKEOVER.md`。
+- **阶段 1 第一批（真实运行时）**：`src/keel_runtime.h` / `.c` —— 事件循环 + `signalfd(SIGCHLD)` + 子进程三条通道（fd 3/4/5）+ 截止时间 + 清理驱动（TERM→宽限→KILL→等 `PROCS_GONE`）+ 单元级错误隔离。用例在 `tests/runtime/rt_test.c`（RT-11…RT-17，7 个端到端场景）。**这只是"链是否接通"的用例，不等于阶段 1 判据已成立**；cgroup / subreaper / pidfd / 重启策略 / 依赖图 / 配置语言 / CLI 都还没有。
 
 **还没做的**（对应 `docs/PID1-ROADMAP.md` 的五个阶段，均未开始）：
 
@@ -50,7 +51,9 @@ docs/     设计文档（唯一语义来源；冲突时以 FAILED.md 与 STATE.m
           R1-C-TECHNICAL-DECISION.md 资源域技术裁定案（评审草案，未冻结）
           PID1-ROADMAP.md 目标变更与 PID 1 路线（草案：五阶段 + 三条底线 + 验收口径）
 src/      keel_lifecycle.h/.c   M1 五态核心 / keel_invariants.h/.c 不变量检查器
+          keel_runtime.h/.c    阶段 1 真实运行时（事件循环 / 信号 / 子进程通道 / 清理驱动）
 tests/    lifecycle/ 43 个确定性场景 / prop/ 属性测试 / real/ 真实进程用例 + helpers/ 测试替身
+          runtime/ 阶段 1 端到端用例（真实 fork/exec + SIGCHLD + 截止时间）
 scripts/  check_lines.sh 行数上限 / build_strict.sh 零警告门槛 / coverage.sh 覆盖率 / matrix_ledger.py 覆盖台账
 ```
 

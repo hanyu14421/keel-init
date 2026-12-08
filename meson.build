@@ -72,6 +72,13 @@ prop_test = executable('prop_test',
   include_directories : test_inc,
   link_with : core)
 
+# 阶段 1：真实运行时（事件循环 + 信号 + 子进程跟踪）。与 core 分开链接：
+# 状态机不该反向依赖运行时的任何东西。
+keel_runtime = static_library('keel_runtime',
+  'src/keel_runtime.c',
+  include_directories : inc,
+  link_with : core)
+
 compat_test = executable('compat_test',
   'tests/compat_test.c',
   include_directories : inc)
@@ -90,3 +97,11 @@ test('compat', compat_test)
 test('prop', prop_test)
 # fork/exec 场景给足截止时间：默认 5s，CI 上由 KEEL_DEADLINE_MS 可再放宽。
 test('real', real_test, args : [svcprobe], timeout : 60)
+
+# 阶段 1 端到端：真实 fork/exec + SIGCHLD + 截止时间，一个可执行一条用例。
+rt_test = executable('rt_test',
+  'tests/runtime/rt_test.c',
+  include_directories : inc,
+  link_with : [core, keel_runtime])
+
+test('runtime', rt_test, args : [svcprobe], timeout : 60)

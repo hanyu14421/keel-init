@@ -111,7 +111,22 @@
   `docs/R1-C-CAPABILITY-COMPARISON.md` §7 的 S-1…S-5 复审）。
 - 为适配后端提前加第六态或重写五态状态机。
 
-## §7 本轮状态与待裁定
+## §7 阶段 1 第一批实现（事实清单，不含结论）
+
+已有代码与用例（只记存在，判据是否成立待评审）：
+
+- `src/keel_runtime.h` / `src/keel_runtime.c`：事件循环（`poll` + `signalfd(SIGCHLD)`）、
+  子进程三条通道（fd 3 通知 / fd 4 控制 / fd 5 exec 报告，CLOEXEC）、
+  截止时间（exec 握手 / 启动 / TERM 后宽限 / KILL 后等排空）、
+  清理驱动（TERM → 宽限 → KILL → 等 `PROCS_GONE`）、单元级错误隔离。
+- `tests/runtime/rt_test.c`：RT-11…RT-17 七个端到端用例，覆盖正常退出、非零退出、
+  exec 失败、运行中停止、双单元错误隔离、启动超时、忽略 TERM 后 KILL。
+- 落地纪律：`kill()` 返回不置 `action_inflight`；`group_empty` 只认 `ESRCH`（`EPERM` 不当空）；
+  `PROCS_GONE` 过 `had_procs` 门禁并带代际；exec 失败要等那个 fork 出来的进程收尸后才落账。
+- 明确没做：cgroup、subreaper、pidfd、重启策略、依赖图、socket/timer 激活、配置语言、CLI。
+- 未证实：多进程/进程组排空、后代逃逸、长时间运行下的资源回收、PID 1 位置上的行为。
+
+## §8 本轮状态与待裁定
 
 - 本文为**草案**：不含代码，不改 `src/`、测试、`meson.build`，不改任何已冻结文档的语义。
 - `README.md` 的目标与路线表述已按本文同步（只改表述，不改事实）。

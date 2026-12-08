@@ -24,7 +24,7 @@
 | `clear_result` | 本轮资源有没有收干净；只由资源事实或明确清理失败判据推进 | 落点判决 |
 | `last_failure` | 上一轮失败快照；新一轮启动不许抹掉，替换前先写 `previous_failure` 审计 | 落点判决 |
 | `pending_start` | 排队意图，**不携带启动授权**；兑现必须再过 `is_settled()` + `reset` 门槛 | 收到启动请求时 |
-| `attempt_gen` | 只在**真正开新实例**（进程创建成功）时递增 | 进程创建 |
+| `attempt_gen` | **轮次身份**：进 `WAIT_DEPS` / `WAIT_RESTART` 时递增（`STATE-MATRIX.md` 注 M）；进程创建、收请求、清理超时、转 `SETTLED` 都不增 | 开新一轮 |
 | 一次性决算标志 | `decided_at_gen = attempt_gen`，与 `SETTLED` 跃迁同一提交点写入 | 收敛 |
 | `stop_override` | 已受理的停止请求事实；不改 `cause` / 通知码 / 落点 | 停止请求受理时 |
 

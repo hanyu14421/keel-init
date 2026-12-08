@@ -114,7 +114,7 @@ const char *keel_inv_str(unsigned bit)
     switch (bit) {
     case KEEL_INV_STATE: return "I1 状态值必须是五态之一";
     case KEEL_INV_SUB: return "I2 子阶段只能是 TERMINATING/SETTLED";
-    case KEEL_INV_SETTLED_EQ: return "I3 干净 ⇔ FAILED(SETTLED) 或 STOPPED";
+    case KEEL_INV_SETTLED_EQ: return "I3 FAILED 子阶段与资源清理状态必须一致";
     case KEEL_INV_STOPPED_CLEAN: return "I4 STOPPED 必须干净且账已结清";
     case KEEL_INV_INFLIGHT: return "I5 在途动作只能在 STARTING/STOPPING/FAILED";
     case KEEL_INV_DELAYED: return "I6 延迟任务只能在 STARTING/FAILED";

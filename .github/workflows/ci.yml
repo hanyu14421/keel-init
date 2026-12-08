@@ -28,7 +28,10 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-13 clang-18 meson ninja-build
+          sudo apt-get install -y gcc-13 clang-18 meson ninja-build python3-venv
+          python3 -m venv "$RUNNER_TEMP/meson-venv"
+          "$RUNNER_TEMP/meson-venv/bin/pip" install 'meson>=1.4'
+          echo "$RUNNER_TEMP/meson-venv/bin" >> "$GITHUB_PATH"
       - name: Record toolchain
         env:
           CC: ${{ matrix.compiler }}
@@ -111,7 +114,10 @@ jobs:
       - name: Install sanitizer toolchains
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-13 clang-18 libclang-rt-18-dev meson ninja-build
+          sudo apt-get install -y gcc-13 clang-18 libclang-rt-18-dev meson ninja-build python3-venv
+          python3 -m venv "$RUNNER_TEMP/meson-venv"
+          "$RUNNER_TEMP/meson-venv/bin/pip" install 'meson>=1.4'
+          echo "$RUNNER_TEMP/meson-venv/bin" >> "$GITHUB_PATH"
       - name: Configure, compile, and test
         env:
           CC: ${{ matrix.compiler }}
@@ -154,14 +160,17 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-13 meson ninja-build
+          sudo apt-get install -y gcc-13 meson ninja-build python3-venv
+          python3 -m venv "$RUNNER_TEMP/meson-venv"
+          "$RUNNER_TEMP/meson-venv/bin/pip" install 'meson>=1.4'
+          echo "$RUNNER_TEMP/meson-venv/bin" >> "$GITHUB_PATH"
       - name: Build with GCC -fanalyzer
         env:
           CC: gcc-13
           CFLAGS: -fanalyzer
         run: |
           sh scripts/check_lines.sh
-          sh scripts/build_strict.sh
+          sh scripts/build_strict.sh || { cat build/strict.log; exit 1; }
       - name: Upload analyzer evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -185,12 +194,16 @@ jobs:
       - name: Install toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-18 clang-tools-18 meson ninja-build
+          sudo apt-get install -y clang-18 clang-tools-18 meson ninja-build python3-venv
+          python3 -m venv "$RUNNER_TEMP/meson-venv"
+          "$RUNNER_TEMP/meson-venv/bin/pip" install 'meson>=1.4'
+          echo "$RUNNER_TEMP/meson-venv/bin" >> "$GITHUB_PATH"
       - name: Clang Static Analyzer
         env:
           CC: clang-18
-        run: scan-build-18 --status-bugs sh scripts/build_strict.sh
+        run: scan-build-18 --status-bugs --output=scan-build-report sh scripts/build_strict.sh || { cat build/strict.log; exit 1; }
       - name: clang-tidy
+        if: always()
         run: |
           clang-tidy-18 \
             -p build \
@@ -202,7 +215,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: clang-analyzer-${{ matrix.arch }}
-          path: build/meson-logs/
+          path: |
+            build/meson-logs/
+            scan-build-report/
           if-no-files-found: warn
 
 # MemorySanitizer is deliberately deferred to its own fully controlled,
